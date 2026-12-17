@@ -1,0 +1,23 @@
+#!/bin/sh
+
+# 网络默认优化：所有构建目标共用。
+# 首次刷入或恢复出厂时由 /etc/init.d/boot 执行一次，之后自动删除。
+
+# 1) LAN 侧 IPv6 下发。
+# 上游 CPE 只下发 ULA 前缀、不支持前缀委派（PD），路由器侧用 ULA + NAT66
+# （见设备脚本里的 firewall masq6），这里让 odhcpd 向 LAN / 2.4G WiFi 下发地址与路由。
+# ra_default='1' 必须设置：否则 odhcpd 会以 "no public prefix on lan" 为由拒绝通告默认路由。
+uci set dhcp.lan.dhcpv6='server'
+uci set dhcp.lan.ra='server'
+uci set dhcp.lan.ra_default='1'
+uci commit dhcp
+
+# 2) DNS 优化。
+# 不再使用上游 CPE 下发的 DNS（192.168.10.1 解析慢且不稳定），固定为阿里 + 腾讯公共 DNS。
+# noresolv='1' 让 dnsmasq 忽略 resolv.conf 中自动获取的上游 DNS。
+uci set "dhcp.@dnsmasq[0].noresolv=1"
+uci -q del dhcp.@dnsmasq[0].server
+uci add_list "dhcp.@dnsmasq[0].server=223.5.5.5"
+uci add_list "dhcp.@dnsmasq[0].server=119.29.29.29"
+uci commit dhcp
+exit 0

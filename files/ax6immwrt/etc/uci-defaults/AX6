@@ -6,18 +6,29 @@ uci set autoreboot.cfg016bf2.week='3'
 uci set autoreboot.cfg016bf2.hour='9'
 uci commit autoreboot
 
-# 防火墙区域：LAN 使用 lan，WAN 使用 wan、wan6 和 wwan。
+# 防火墙区域：LAN 使用 lan，WAN 使用 wan、wan6、wwan 和 wwan6。
+# masq6='1' 开启 IPv6 地址伪装（NAT66），配合公共脚本的 LAN IPv6 下发。
 uci del firewall.cfg02dc81.network
 uci add_list firewall.cfg02dc81.network='lan'
 uci del firewall.cfg03dc81.network
 uci add_list firewall.cfg03dc81.network='wan'
 uci add_list firewall.cfg03dc81.network='wan6'
 uci add_list firewall.cfg03dc81.network='wwan'
+uci add_list firewall.cfg03dc81.network='wwan6'
+uci set firewall.cfg03dc81.masq6='1'
 uci commit firewall
 
 # 创建通过 DHCP 获取地址的 wwan 接口。
 uci set network.wwan=interface
 uci set network.wwan.proto='dhcp'
+
+# wwan6：跟随 wwan 获取 IPv6 地址，不请求前缀（上游不支持 PD）。
+uci set network.wwan6=interface
+uci set network.wwan6.proto='dhcpv6'
+uci set network.wwan6.device='@wwan'
+uci set network.wwan6.reqaddress='try'
+uci set network.wwan6.reqprefix='no'
+uci set network.wwan6.sourcefilter='0'
 uci commit network
 
 # 2.4G（radio1）：AX 模式、40MHz 带宽及热点设置。

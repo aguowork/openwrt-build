@@ -55,6 +55,16 @@ Fork 本仓库，并在 **Actions** 页面启用工作流。进入 **Settings �
 
 默认密码取自 [configs/root-password.txt](configs/root-password.txt)，固件登录密码与 Releases 说明中的默认密码都由该文件生成，修改密码只需改这一处。保留配置升级时继续使用已有网络配置和密码。首次登录后请修改默认密码。
 
+### 网络默认设置
+
+首次启动的 `uci-defaults` 脚本在设备脚本（`files/ax6000`、`files/ax6immwrt`、`files/ax6libwrt`）和公共脚本（`files/common/etc/uci-defaults/995-net-ipv6-dns`）中统一完成以下设置：
+
+- **IPv6（NAT66）**：创建跟随 `wwan`（5G 中继 STA）的 `wwan6`（DHCPv6 客户端，不请求前缀），在防火墙 wan 区加入 `wwan6` 并开启 `masq6`；公共脚本设置 `dhcp.lan` 的 `dhcpv6=server`、`ra=server`、`ra_default=1`，由 odhcpd 向 LAN 与 2.4G WiFi 设备下发 IPv6 地址与默认路由。适用于上游只下发 ULA 前缀、不支持前缀委派（PD）的网络环境。
+- **DNS**：`dnsmasq` 设置 `noresolv=1`，固定使用 `223.5.5.5` 和 `119.29.29.29`，不再使用上游下发的 DNS。
+- **AX6000 2.4G**：固定 `channel=6`、`htmode=HE20`、`noscan=0`，降低拥挤环境下的同频干扰。
+
+以上设置仅在首次刷入或恢复出厂设置时写入；保留配置升级不会覆盖已有配置。
+
 ### 公共插件
 
 所有目标启用 LuCI 简体中文，并选择以下插件：
