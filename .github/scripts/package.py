@@ -84,10 +84,10 @@ def package_release(root):
     source = root / "openwrt"
     work = root / ".work"
     metadata = json.loads((work / "build.json").read_text(encoding="utf-8"))
-    for name in ("baseline.config", "required.config", "requested.config", "sources.lock"):
+    for name in ("required.config", "sources.lock"):
         if not (work / name).is_file():
             raise ValueError(f"缺少构建记录：{name}")
-    verify_config(work / "required.config", source / ".config", work / "baseline.config")
+    verify_config(work / "required.config", source / ".config")
     actual = read_config(source / ".config")
     board = actual["CONFIG_TARGET_BOARD"].strip('"')
     subtarget = actual["CONFIG_TARGET_SUBTARGET"].strip('"')
@@ -112,13 +112,8 @@ def package_release(root):
         if (target_dir / name).is_file():
             shutil.copyfile(target_dir / name, output / name)
     shutil.copyfile(source / ".config", output / "build.config")
-    for name in ("baseline.config", "required.config", "requested.config", "sources.lock"):
+    for name in ("required.config", "sources.lock"):
         shutil.copyfile(work / name, output / name)
-    # Keep the build record intact; give the release placeholder uploadable content.
-    if not metadata.get("base_config") and (output / "baseline.config").stat().st_size == 0:
-        (output / "baseline.config").write_text(
-            "# No upstream baseline; using device Kconfig defaults.\n", encoding="utf-8"
-        )
     archive_name = f'kmods-{metadata["device"]}.tar.gz'
     with tarfile.open(output / archive_name, "w:gz") as archive:
         for path in modules:
@@ -133,8 +128,6 @@ def package_release(root):
     source_url = metadata["source"]["url"].removesuffix(".git")
     source_commit = metadata["source"]["commit"]
     features = ", ".join(metadata["features"]) or "默认插件"
-    base_config = metadata.get("base_config")
-    base_label = base_config["path"] if base_config else "设备 Kconfig 默认值"
     default_password = (root / "configs/root-password.txt").read_text(encoding="utf-8").strip()
     notes = [
         f'# {metadata["device"]}',
@@ -142,7 +135,6 @@ def package_release(root):
         f'- 构建时间：{metadata["build_time"]}',
         f'- 源码：[{source_commit[:12]}]({source_url}/commit/{source_commit})（{metadata["source"]["branch"]}）',
         f'- 构建配置：[{recipe_commit[:12]}](https://github.com/{repository}/tree/{recipe_commit})',
-        f'- 上游配置基线：{base_label}',
         f'- Kernel：`{kernel}`',
         f'- 可选插件：{features}',
         f'- 构建日志：{metadata["run_url"]}',
@@ -157,9 +149,8 @@ def package_release(root):
         "",
         f'`{archive_name}` 包含本次构建的 {len(modules)} 个内核模块包；请与本次固件配套使用。',
         "",
-        "`baseline.config` 是上游原始基线（无基线时仅含说明注释）；`required.config` 是显式增量；",
-        "`requested.config` 是合并后的输入；`build.config` 是实际配置；`sources.lock` 记录源码和 feeds 的提交。",
-        "下载后可用 `sha256sum --check SHA256SUMS` 校验文件。",
+        "`required.config` 是显式配置；`build.config` 是 `make defconfig` 解析后的实际配置；",
+        "`sources.lock` 记录源码和 feeds 的提交。下载后可用 `sha256sum --check SHA256SUMS` 校验文件。",
         "",
         "LuCI 插件：",
         "",

@@ -19,37 +19,58 @@ RETRY_INTERVAL=130
 # 获取WiFi信息函数
 get_wifi_info() {
     # 只执行一次uci命令获取所有无线配置，然后解析
-    local wireless_config=$(uci show wireless 2>/dev/null)
-    
+    local wireless_config iface band disabled ssid key index=0
+    local ap_ifaces iface_count
+    local wifi_24g_ssid="" wifi_24g_key="" wifi_5g_ssid="" wifi_5g_key=""
+
+    wireless_config=$(uci show wireless 2>/dev/null)
+
     # 提取所有AP模式的iface配置（mode='ap'）
-    local ap_ifaces=$(echo "$wireless_config" | grep -E "wireless\..*\.mode='ap'" | cut -d'.' -f2)
-    local iface_count=$(echo "$ap_ifaces" | wc -l)
-    
-    if [ "$iface_count" -lt 2 ]; then
-        log_message "警告：检测到AP接口数量不足，可能影响信息获取"
+    ap_ifaces=$(echo "$wireless_config" | grep -E "wireless\..*\.mode='ap'" | cut -d'.' -f2)
+    iface_count=$(echo "$ap_ifaces" | grep -c .)
+
+    # AX6 的 5G 热点关闭后只剩 2.4G 一个 AP，不能要求必须有两个。
+    if [ "$iface_count" -eq 0 ]; then
+        log_message "警告：未检测到AP接口，可能影响信息获取"
         echo "||||"
         return 1
     fi
-    
-    # 获取第一个和第二个AP接口的信息
-    local iface1=$(echo "$ap_ifaces" | sed -n '1p')
-    local iface2=$(echo "$ap_ifaces" | sed -n '2p')
-    
-    # 从已获取的配置中提取SSID和Key，避免重复执行uci命令
-    local wifi_24g_ssid=$(echo "$wireless_config" | grep "wireless\.${iface1}\.ssid=" | cut -d"'" -f2)
-    local wifi_24g_key=$(echo "$wireless_config" | grep "wireless\.${iface1}\.key=" | cut -d"'" -f2)
-    local wifi_5g_ssid=$(echo "$wireless_config" | grep "wireless\.${iface2}\.ssid=" | cut -d"'" -f2)
-    local wifi_5g_key=$(echo "$wireless_config" | grep "wireless\.${iface2}\.key=" | cut -d"'" -f2)
-    
-    # 检查是否成功获取信息
-    if [ -z "$wifi_24g_ssid" ] || [ -z "$wifi_5g_ssid" ]; then
+
+    # 优先按 band 归类，兼容 radio0/radio1 顺序变化；缺少 band 时按顺序兜底。
+    # 已禁用的 AP（如 AX6 的 5G 热点）不参与归类。
+    for iface in $ap_ifaces; do
+        band=$(echo "$wireless_config" | sed -n "s/^wireless\.${iface}\.band='\([^']*\)'$/\1/p")
+        disabled=$(echo "$wireless_config" | sed -n "s/^wireless\.${iface}\.disabled='\([^']*\)'$/\1/p")
+        [ "$disabled" = "1" ] && continue
+        index=$((index + 1))
+        ssid=$(echo "$wireless_config" | sed -n "s/^wireless\.${iface}\.ssid='\(.*\)'$/\1/p")
+        key=$(echo "$wireless_config" | sed -n "s/^wireless\.${iface}\.key='\(.*\)'$/\1/p")
+        case "$band" in
+            2g)
+                [ -n "$wifi_24g_ssid" ] || { wifi_24g_ssid="$ssid"; wifi_24g_key="$key"; }
+                ;;
+            5g)
+                [ -n "$wifi_5g_ssid" ] || { wifi_5g_ssid="$ssid"; wifi_5g_key="$key"; }
+                ;;
+            *)
+                if [ "$index" -eq 1 ] && [ -z "$wifi_24g_ssid" ]; then
+                    wifi_24g_ssid="$ssid"; wifi_24g_key="$key"
+                elif [ -z "$wifi_5g_ssid" ]; then
+                    wifi_5g_ssid="$ssid"; wifi_5g_key="$key"
+                fi
+                ;;
+        esac
+    done
+
+    # 至少获取到一个频段的SSID才算成功；关闭的频段在推送里显示为未知。
+    if [ -z "$wifi_24g_ssid" ] && [ -z "$wifi_5g_ssid" ]; then
         log_message "警告：无法获取WiFi信息，请检查无线配置"
         echo "||||"
         return 1
     fi
-    
+
     # 返回格式化的WiFi信息
-    echo "${wifi_24g_ssid}|${wifi_24g_key}|${wifi_5g_ssid}|${wifi_5g_key}"
+    echo "${wifi_24g_ssid:-未知}|${wifi_24g_key:-未知}|${wifi_5g_ssid:-未知}|${wifi_5g_key:-未知}"
 }
 
 # 推送消息函数（升级版）

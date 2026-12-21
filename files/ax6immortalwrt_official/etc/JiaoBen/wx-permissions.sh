@@ -9,7 +9,6 @@ SCRIPTS="
     /usr/libexec/rpcd/wx-wireless
     /etc/wx/uninstall.sh
     /etc/JiaoBen/qdts.sh
-    /etc/JiaoBen/rz.sh
 "
 
 # 网页及监控脚本的敏感配置文件（转换换行符并限制为 root 可读写）

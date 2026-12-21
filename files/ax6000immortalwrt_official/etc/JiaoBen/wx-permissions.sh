@@ -10,7 +10,6 @@ SCRIPTS="
     /etc/wx/uninstall.sh
     /etc/JiaoBen/fcjh.sh
     /etc/JiaoBen/qdts.sh
-    /etc/JiaoBen/rz.sh
     /etc/JiaoBen/wbzt.sh
     /etc/JiaoBen/xhszt.sh
 "

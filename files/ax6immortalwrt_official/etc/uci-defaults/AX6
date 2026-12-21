@@ -1,8 +1,8 @@
 #!/bin/sh
-# Redmi AX6 startup defaults（ImmortalWrt / OpenWrt 官方上游，无 NSS/ECM）。
+# Redmi AX6 startup defaults（ImmortalWrt 25.12 上游，无 NSS/ECM）。
 
 # 每周三 09:00 自动重启。
-# ImmortalWrt 24.10/25.12 的 luci-app-autoreboot 使用匿名段 config schedule。
+# luci-app-autoreboot 使用匿名段 config schedule（25.12 默认已带一段，缺失时补齐）。
 if ! uci -q get 'autoreboot.@schedule[0]' >/dev/null 2>&1; then
     uci add autoreboot schedule >/dev/null
 fi
@@ -45,33 +45,55 @@ uci set network.wwan6.reqprefix='no'
 uci set network.wwan6.sourcefilter='0'
 uci commit network
 
-# 5G（radio0）：固定非 DFS 主信道 36、HE80，专职中继回程，关闭 5G 热点。
-# OpenWrt 24.10 首次启动默认禁用射频，这里显式启用 radio0/radio1。
-uci set wireless.radio0.disabled='0'
-uci set wireless.radio0.country='CN'
-uci set wireless.radio0.channel='36'
-uci set wireless.radio0.htmode='HE80'
-uci set wireless.default_radio0.disabled='1'
-uci set wireless.default_radio0.ssid='H'
-uci set wireless.default_radio0.key='88888888..'
-uci set wireless.default_radio0.encryption='psk2'
+# 按 band 识别 ath11k 射频，避免不同版本 radio0/radio1 顺序差异。
+radio_2g=
+radio_5g=
+for radio in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.]*\)=wifi-device$/\1/p'); do
+    case "$(uci -q get "wireless.$radio.band")" in
+        2g) radio_2g=$radio ;;
+        5g) radio_5g=$radio ;;
+    esac
+done
+# AX6 默认 radio0 为 5G、radio1 为 2.4G。
+[ -n "$radio_5g" ] || radio_5g=radio0
+[ -n "$radio_2g" ] || radio_2g=radio1
+# 首次生成的无线配置通常已有 default_<radio> 热点段，缺失时补齐。
+for radio in "$radio_2g" "$radio_5g"; do
+    if [ -z "$(uci -q get "wireless.default_$radio")" ]; then
+        uci set "wireless.default_$radio=wifi-iface"
+        uci set "wireless.default_$radio.device=$radio"
+        uci set "wireless.default_$radio.network=lan"
+        uci set "wireless.default_$radio.mode=ap"
+    fi
+done
 
-# 2.4G（radio1）：信道 6、HE40、noscan=1，作为设备接入热点。
+# 5G：固定非 DFS 主信道 36、HE80，专职中继回程，关闭 5G 热点。
+# 显式启用两个射频，不依赖上游生成配置的默认状态。
+uci set "wireless.$radio_5g.disabled"='0'
+uci set "wireless.$radio_5g.country"='CN'
+uci set "wireless.$radio_5g.channel"='36'
+uci set "wireless.$radio_5g.htmode"='HE80'
+uci set "wireless.default_$radio_5g.disabled"='1'
+uci set "wireless.default_$radio_5g.ssid"='H'
+uci set "wireless.default_$radio_5g.key"='88888888..'
+uci set "wireless.default_$radio_5g.encryption"='psk2'
+
+# 2.4G：信道 6、HE40、noscan=1，作为设备接入热点。
 # 实测信道 1 邻居 BSS 密集导致 40MHz 回退；信道 6 更干净，HE40 吞吐更高。
-uci set wireless.radio1.disabled='0'
-uci set wireless.radio1.country='CN'
-uci set wireless.radio1.channel='6'
-uci set wireless.radio1.htmode='HE40'
-uci set wireless.radio1.noscan='1'
-uci set wireless.default_radio1.disabled='0'
-uci set wireless.default_radio1.ssid='H'
-uci set wireless.default_radio1.key='88888888..'
-uci set wireless.default_radio1.encryption='psk2'
+uci set "wireless.$radio_2g.disabled"='0'
+uci set "wireless.$radio_2g.country"='CN'
+uci set "wireless.$radio_2g.channel"='6'
+uci set "wireless.$radio_2g.htmode"='HE40'
+uci set "wireless.$radio_2g.noscan"='1'
+uci set "wireless.default_$radio_2g.disabled"='0'
+uci set "wireless.default_$radio_2g.ssid"='H'
+uci set "wireless.default_$radio_2g.key"='88888888..'
+uci set "wireless.default_$radio_2g.encryption"='psk2'
 
-# 无线中继：通过 radio0 连接上级热点 b1403（WPA2-PSK），接入 wwan 接口。
+# 无线中继：通过 5G 连接上级热点 b1403（WPA2-PSK），接入 wwan 接口。
 # 加密方式必须与上级热点一致：WPA2-PSK -> psk2，WPA3-SAE -> sae，混合 -> sae-mixed。
 uci set wireless.wifinet2=wifi-iface
-uci set wireless.wifinet2.device='radio0'
+uci set wireless.wifinet2.device="$radio_5g"
 uci set wireless.wifinet2.mode='sta'
 uci set wireless.wifinet2.network='wwan'
 uci set wireless.wifinet2.ssid='b1403'

@@ -25,10 +25,7 @@ while IFS='|' read -r condition url branch mappings; do
     case "$condition" in
         always) ;;
         passwall) [[ $INCLUDE_PASSWALL == true ]] || continue ;;
-        *)
-            [[ $condition =~ ^[a-z0-9_]+$ ]] || { echo "未知软件源条件：$condition" >&2; exit 1; }
-            [[ " ${FEED_TAGS:-} " == *" $condition "* ]] || continue
-            ;;
+        *) echo "未知软件源条件：$condition" >&2; exit 1 ;;
     esac
     read -r -a candidates <<< "$mappings"
     paths=()

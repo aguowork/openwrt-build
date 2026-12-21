@@ -1,8 +1,8 @@
 #!/bin/sh
-# Redmi AX6000 startup defaults（ImmortalWrt / OpenWrt 官方上游，mt76 开源无线驱动）。
+# Redmi AX6000 startup defaults（ImmortalWrt 25.12 上游，mt76 开源无线驱动）。
 
 # 每周三 09:00 自动重启。
-# ImmortalWrt 24.10/25.12 的 luci-app-autoreboot 使用匿名段 config schedule。
+# luci-app-autoreboot 使用匿名段 config schedule（25.12 默认已带一段，缺失时补齐）。
 if ! uci -q get 'autoreboot.@schedule[0]' >/dev/null 2>&1; then
     uci add autoreboot schedule >/dev/null
 fi
