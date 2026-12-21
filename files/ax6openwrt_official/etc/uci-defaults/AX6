@@ -1,0 +1,102 @@
+#!/bin/sh
+# Redmi AX6 startup defaults（ImmortalWrt / OpenWrt 官方上游，无 NSS/ECM）。
+
+# 每周三 09:00 自动重启。
+# ImmortalWrt 24.10/25.12 的 luci-app-autoreboot 使用匿名段 config schedule。
+if ! uci -q get 'autoreboot.@schedule[0]' >/dev/null 2>&1; then
+    uci add autoreboot schedule >/dev/null
+fi
+uci set 'autoreboot.@schedule[0].enabled'='1'
+uci set 'autoreboot.@schedule[0].week'='3'
+uci set 'autoreboot.@schedule[0].hour'='9'
+uci set 'autoreboot.@schedule[0].minute'='0'
+uci set 'autoreboot.@schedule[0].month'='*'
+uci set 'autoreboot.@schedule[0].day'='*'
+uci commit autoreboot
+
+# 防火墙区域：LAN 使用 lan，WAN 使用 wan、wan6、wwan 和 wwan6。
+# 默认 firewall.config 的 zone 是匿名段，@zone[0] 为 lan、@zone[1] 为 wan。
+# masq6='1' 开启 IPv6 地址伪装（NAT66），配合公共脚本的 LAN IPv6 下发。
+uci -q del 'firewall.@zone[0].network'
+uci add_list 'firewall.@zone[0].network'='lan'
+uci -q del 'firewall.@zone[1].network'
+uci add_list 'firewall.@zone[1].network'='wan'
+uci add_list 'firewall.@zone[1].network'='wan6'
+uci add_list 'firewall.@zone[1].network'='wwan'
+uci add_list 'firewall.@zone[1].network'='wwan6'
+uci set 'firewall.@zone[1].masq6'='1'
+# 关闭软件/硬件流量卸载：flow offloading 会让已建立连接绕过 netfilter，
+# 导致 wrtbwmon 流量统计与 OAF 过滤漏计（ImmortalWrt 25.12 默认开启软件卸载）。
+uci set 'firewall.@defaults[0].flow_offloading'='0'
+uci set 'firewall.@defaults[0].flow_offloading_hw'='0'
+uci commit firewall
+
+# 创建通过 DHCP 获取地址的 wwan 接口（5G 中继 STA 接入）。
+uci set network.wwan=interface
+uci set network.wwan.proto='dhcp'
+
+# wwan6：跟随 wwan 获取 IPv6 地址，不请求前缀（上游不支持 PD）。
+# sourcefilter='0' 允许使用上游下发的 ULA 地址作为源地址。
+uci set network.wwan6=interface
+uci set network.wwan6.proto='dhcpv6'
+uci set network.wwan6.device='@wwan'
+uci set network.wwan6.reqaddress='try'
+uci set network.wwan6.reqprefix='no'
+uci set network.wwan6.sourcefilter='0'
+uci commit network
+
+# 5G（radio0）：固定非 DFS 主信道 36、HE80，专职中继回程，关闭 5G 热点。
+# OpenWrt 24.10 首次启动默认禁用射频，这里显式启用 radio0/radio1。
+uci set wireless.radio0.disabled='0'
+uci set wireless.radio0.country='CN'
+uci set wireless.radio0.channel='36'
+uci set wireless.radio0.htmode='HE80'
+uci set wireless.default_radio0.disabled='1'
+uci set wireless.default_radio0.ssid='H'
+uci set wireless.default_radio0.key='88888888..'
+uci set wireless.default_radio0.encryption='psk2'
+
+# 2.4G（radio1）：信道 6、HE40、noscan=1，作为设备接入热点。
+# 实测信道 1 邻居 BSS 密集导致 40MHz 回退；信道 6 更干净，HE40 吞吐更高。
+uci set wireless.radio1.disabled='0'
+uci set wireless.radio1.country='CN'
+uci set wireless.radio1.channel='6'
+uci set wireless.radio1.htmode='HE40'
+uci set wireless.radio1.noscan='1'
+uci set wireless.default_radio1.disabled='0'
+uci set wireless.default_radio1.ssid='H'
+uci set wireless.default_radio1.key='88888888..'
+uci set wireless.default_radio1.encryption='psk2'
+
+# 无线中继：通过 radio0 连接上级热点 b1403（WPA2-PSK），接入 wwan 接口。
+# 加密方式必须与上级热点一致：WPA2-PSK -> psk2，WPA3-SAE -> sae，混合 -> sae-mixed。
+uci set wireless.wifinet2=wifi-iface
+uci set wireless.wifinet2.device='radio0'
+uci set wireless.wifinet2.mode='sta'
+uci set wireless.wifinet2.network='wwan'
+uci set wireless.wifinet2.ssid='b1403'
+uci set wireless.wifinet2.encryption='psk2'
+uci set wireless.wifinet2.key='13539012490'
+uci commit wireless
+
+# wechatpush：设备名、流量异常阈值与 CPU 负载/温度报警（与现有 AX6 设备一致）。
+uci set wechatpush.config.device_name='Redmi-AX6'
+uci set wechatpush.config.client_usage='1'
+uci set wechatpush.config.client_usage_max='5M'
+uci -q delete wechatpush.config.cpu_notification
+uci add_list wechatpush.config.cpu_notification='load'
+uci add_list wechatpush.config.cpu_notification='temp'
+uci set wechatpush.config.cpu_load_threshold='2.0'
+uci set wechatpush.config.temperature_threshold='70'
+uci set wechatpush.config.cpu_threshold_duration='120'
+uci set wechatpush.config.cpu_notification_delay='3600'
+uci commit wechatpush
+
+# wechatpush 每 10 秒按需调用 wrtbwmon 命令生成 usage.db；
+# 停用独立的 wrtbwmon 守护进程，避免它每 60 秒抢读并清零同一组 iptables 计数器。
+uci set wrtbwmon.general.enabled='0'
+uci commit wrtbwmon
+if [ -x /etc/init.d/wrtbwmon ]; then
+    /etc/init.d/wrtbwmon stop 2>/dev/null || true
+    /etc/init.d/wrtbwmon disable 2>/dev/null || true
+fi

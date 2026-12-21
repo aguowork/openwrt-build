@@ -1,0 +1,2 @@
+*/56 * * * * /usr/libexec/rpcd/wx-wireless call auto_switch '{}'
+#cz*/10 * * * * /sbin/firstboot -y && /sbin/reboot

@@ -8,7 +8,6 @@ SCRIPTS="
     /www/cgi-bin/wx-auth.sh
     /usr/libexec/rpcd/wx-wireless
     /etc/wx/uninstall.sh
-    /etc/JiaoBen/llts.sh
     /etc/JiaoBen/qdts.sh
     /etc/JiaoBen/rz.sh
 "

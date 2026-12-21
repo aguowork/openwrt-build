@@ -12,7 +12,11 @@ on:
         options:
           - redmi_ax6_immwrt
           - redmi_ax6_libwrt
+          - redmi_ax6_immortalwrt_official
+          - redmi_ax6_openwrt_official
           - redmi_ax6000_immwrt
+          - redmi_ax6000_immortalwrt_official
+          - redmi_ax6000_openwrt_official
       passwall:
         description: 编入 Passwall
         type: boolean

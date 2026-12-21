@@ -9,7 +9,6 @@ SCRIPTS="
     /usr/libexec/rpcd/wx-wireless
     /etc/wx/uninstall.sh
     /etc/JiaoBen/fcjh.sh
-    /etc/JiaoBen/llts.sh
     /etc/JiaoBen/qdts.sh
     /etc/JiaoBen/rz.sh
     /etc/JiaoBen/wbzt.sh

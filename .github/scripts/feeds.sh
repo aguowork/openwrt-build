@@ -25,7 +25,10 @@ while IFS='|' read -r condition url branch mappings; do
     case "$condition" in
         always) ;;
         passwall) [[ $INCLUDE_PASSWALL == true ]] || continue ;;
-        *) echo "未知软件源条件：$condition" >&2; exit 1 ;;
+        *)
+            [[ $condition =~ ^[a-z0-9_]+$ ]] || { echo "未知软件源条件：$condition" >&2; exit 1; }
+            [[ " ${FEED_TAGS:-} " == *" $condition "* ]] || continue
+            ;;
     esac
     read -r -a candidates <<< "$mappings"
     paths=()
@@ -64,6 +67,16 @@ while IFS='|' read -r condition url branch mappings; do
     done
     rm -rf "$checkout"
 done < "$RECIPE_ROOT/feeds/custom.conf"
+
+# luci feed 中的包通常写 include ../../luci.mk；集中到 custom feed 后该相对路径失效，
+# 改为直接引用 feeds/luci/luci.mk。
+for luci_makefile in custom/*/Makefile; do
+    [[ -f $luci_makefile ]] || continue
+    if grep -qxF 'include ../../luci.mk' "$luci_makefile"; then
+        sed -i 's|^include \.\./\.\./luci\.mk$|include $(TOPDIR)/feeds/luci/luci.mk|' "$luci_makefile"
+        echo "${luci_makefile%/Makefile}：luci.mk 路径改为 \$(TOPDIR)/feeds/luci/luci.mk"
+    fi
+done
 
 # Kong 的旧版本号含日期连字符，APK 只允许用 -r 标记修订号。
 # 在建立 feed 索引前仅修正这个已知版本；点分隔写法也兼容 IPK。

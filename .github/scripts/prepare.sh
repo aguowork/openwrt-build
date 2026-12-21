@@ -24,6 +24,7 @@ done
 source "$RECIPE_ROOT/profiles/$DEVICE.conf"
 : "${SOURCE_URL:?}" "${SOURCE_BRANCH:?}" "${DEVICE_CONFIG:?}" "${FILES_PROFILE:?}"
 export BASE_CONFIG=${BASE_CONFIG:-}
+export FEED_TAGS=${FEED_TAGS:-}
 [[ $FILES_PROFILE =~ ^[a-z0-9_]+$ ]] || { echo '无效的固件文件配置目录：FILES_PROFILE' >&2; exit 1; }
 secret_names=(DDNSTO_TOKEN WXPUSHER_TOKEN WXPUSHER_UIDS WECHATPUSH_SC3KEY WECHATPUSH_SC3UID)
 for name in "${secret_names[@]}"; do
