@@ -8,12 +8,12 @@
 
 | 构建目标 | 上游仓库 | 分支 | 镜像 |
 | --- | --- | --- | --- |
-| `redmi_ax6_immortalwrt_official` | [immortalwrt/immortalwrt](https://github.com/immortalwrt/immortalwrt) | `openwrt-25.12` | AX6 标准版（OpenWrt expand 大分区）、stock 版 |
+| `redmi_ax6_immortalwrt_official` | [immortalwrt/immortalwrt](https://github.com/immortalwrt/immortalwrt) | `openwrt-25.12` | AX6 stock/自定义 U-Boot 布局、expand 布局 |
 | `redmi_ax6000_immortalwrt_official` | [immortalwrt/immortalwrt](https://github.com/immortalwrt/immortalwrt) | `openwrt-25.12` | AX6000 ubootmod |
 
 两个目标统一使用 [immortalwrt/immortalwrt](https://github.com/immortalwrt/immortalwrt) 的 `openwrt-25.12`（内核 6.12），由最小设备选择和 `make defconfig` 生成上游默认配置。AX6 使用开源 `ath11k` 无线驱动，AX6000 使用开源 `mt76`（`kmod-mt7915e`）无线驱动，均不含 `qca-nss-drv` / `qca-nss-ecm` 硬件加速卸载，转发流量走 netfilter，`wrtbwmon` / `wechatpush` 的流量统计与 OAF 过滤无需再停用 ECM，也避免 AX6000 闭源 MTK 无线驱动的兼容与安全问题。
 
-AX6 目标选择 `redmi_ax6`（OpenWrt expand 大分区，对应 U-Boot 大分区）与 `redmi_ax6-stock`（stock 布局）两个镜像；AX6000 目标按现有设备布局仅选择 `xiaomi_redmi-router-ax6000-ubootmod`（OpenWrt U-Boot 布局）镜像。刷机时请选择与设备型号、Bootloader 和分区布局匹配的镜像；AX6 大分区设备请使用文件名不带 `stock` 的 `redmi_ax6` 镜像。
+AX6 目标选择 `redmi_ax6`（OpenWrt expand 布局，原厂 U-Boot 下用 ubiformat/sysupgrade 安装）与 `redmi_ax6-stock`（stock/自定义 U-Boot 布局，使用 SMEM 分区表）两个镜像；AX6000 目标按现有设备布局仅选择 `xiaomi_redmi-router-ax6000-ubootmod`（OpenWrt U-Boot 布局）镜像。刷机时请选择与设备型号、Bootloader 和分区布局匹配的镜像：刷入过天灵等大分区 U-Boot 的 AX6 请使用 `redmi_ax6-stock` 镜像（首次在 U-Boot 网页刷 `squashfs-factory.ubi`，之后在 LuCI 用 `squashfs-sysupgrade.bin` 升级）；未改 U-Boot、按原厂 U-Boot 安装 OpenWrt 的 AX6 使用 `redmi_ax6` 镜像。
 
 ## 开始构建
 
