@@ -22,6 +22,10 @@ CHECK_WAIT_TIME=3                     # 检测循环等待间隔 (秒)
 REBOOT_DELAY_TIME=3                   # 触发重启前的缓冲时间 (秒)
 RELOAD_WAIT_TIME=3                    # 无线重载后等待网络层跟进的时间 (秒)
 VERIFY_RETRY_COUNT=4                  # STA关联状态验证次数 (每次间隔 CHECK_WAIT_TIME 秒)
+# auto_switch 内部各阶段等待上限（实际取 min(AUTO_SWITCH_MAX_RETRIES, 下列值)）
+DEVICE_WAIT_RETRIES=6                 # 等待 STA 设备名出现
+CONNECT_WAIT_RETRIES=8                # 等待 STA 关联成功
+NETWORK_WAIT_RETRIES=6                # 等待三层网络连通
 
 # 加载用户配置文件
 if [ ! -f "$SETTINGS_FILE" ]; then
@@ -50,7 +54,7 @@ check_storage_space() {
 # 先写 .tmp 再 mv 则失败时返回非0, 且原文件保持完好
 atomic_write() {
     local target="$1"
-    cat > "$target.tmp" 2>/dev/null && mv "$target.tmp" "$target" 2>/dev/null && return 0
+    cat > "$target.tmp" 2>/dev/null && mv "$target.tmp" "$target" 2>/dev/null && chmod 600 "$target" 2>/dev/null && return 0
     rm -f "$target.tmp"
     return 1
 }
@@ -59,7 +63,7 @@ atomic_write() {
 # 日志记录函数（带自动轮转）
 log_message() {
     local log_entry="$(date "+%Y-%m-%d %H:%M:%S") - $1"
-    
+
     # 检查日志文件大小，超过100KB则保留最后50行
     if [ -f "$LOG_FILE" ]; then
         local log_size=$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)
@@ -69,8 +73,9 @@ log_message() {
             mv "$tmp_file" "$LOG_FILE" 2>/dev/null
         fi
     fi
-    
+
     echo "$log_entry" >> "$LOG_FILE" 2>/dev/null
+    chmod 600 "$LOG_FILE" 2>/dev/null
 }
 
 # 确保配置文件存在
@@ -134,7 +139,7 @@ json_update_wifi_timestamp() {
     local timestamp="$2"
     local cq_times=$(json_get_cq_times)
     local total=$(json_get_wifi_count)
-    
+
     # 重建配置文件（更新指定索引的时间戳）
     local new_wifi="["
     local count=0
@@ -145,17 +150,17 @@ json_update_wifi_timestamp() {
         local p=$(json_get_wifi_field $i "password")
         local b=$(json_get_wifi_field $i "band")
         local t=$(json_get_wifi_field $i "last_updated")
-        
+
         # 更新目标索引的时间戳
         [ $i -eq $target_idx ] && t="$timestamp"
-        
+
         [ $count -gt 0 ] && new_wifi="$new_wifi,"
         new_wifi="$new_wifi$(json_wifi_entry "$n" "$e" "$p" "$b" "$t")"
         count=$((count + 1))
         i=$((i + 1))
     done
     new_wifi="$new_wifi]"
-    
+
     echo "{\"wifi\":$new_wifi,\"autowifiranking\":[{\"CQ_TIMES\":$cq_times}]}" | atomic_write "$CONFIG_FILE"
 }
 
@@ -167,14 +172,14 @@ json_save_wifi() {
     local password="$3"
     local band="$4"
     local last_updated="$5"
-    
+
     # 读取现有配置并重建
     local cq_times=$(json_get_cq_times)
     local wifi_count=$(json_get_wifi_count)
     local new_wifi="["
     local found=0
     local count=0
-    
+
     # 遍历现有热点
     local i=0
     while [ $i -lt $wifi_count ]; do
@@ -183,7 +188,7 @@ json_save_wifi() {
         local p=$(json_get_wifi_field $i "password")
         local b=$(json_get_wifi_field $i "band")
         local t=$(json_get_wifi_field $i "last_updated")
-        
+
         if [ "$n" = "$name" ]; then
             # 更新现有记录
             e="$encryption"
@@ -192,21 +197,21 @@ json_save_wifi() {
             t="$last_updated"
             found=1
         fi
-        
+
         [ $count -gt 0 ] && new_wifi="$new_wifi,"
         new_wifi="$new_wifi$(json_wifi_entry "$n" "$e" "$p" "$b" "$t")"
         count=$((count + 1))
         i=$((i + 1))
     done
-    
+
     # 如果是新记录，添加到末尾
     if [ $found -eq 0 ]; then
         [ $count -gt 0 ] && new_wifi="$new_wifi,"
         new_wifi="$new_wifi$(json_wifi_entry "$name" "$encryption" "$password" "$band" "$last_updated")"
     fi
-    
+
     new_wifi="$new_wifi]"
-    
+
     # 重写配置文件
     echo "{\"wifi\":$new_wifi,\"autowifiranking\":[{\"CQ_TIMES\":$cq_times}]}" | atomic_write "$CONFIG_FILE"
 }
@@ -217,7 +222,7 @@ json_delete_wifi() {
     local name="$1"
     local cq_times=$(json_get_cq_times)
     local total=$(json_get_wifi_count)
-    
+
     # 重建配置文件（排除指定热点）
     local new_wifi="["
     local count=0
@@ -236,7 +241,7 @@ json_delete_wifi() {
         i=$((i + 1))
     done
     new_wifi="$new_wifi]"
-    
+
     echo "{\"wifi\":$new_wifi,\"autowifiranking\":[{\"CQ_TIMES\":$cq_times}]}" | atomic_write "$CONFIG_FILE"
 }
 
@@ -248,14 +253,32 @@ json_rewrite_wifi() {
     echo "{\"wifi\":$new_wifi,\"autowifiranking\":[{\"CQ_TIMES\":$cq_times}]}" | atomic_write "$CONFIG_FILE"
 }
 
-# 检查网络连通性（遍历多个检测目标，每个发3包，任意1个目标通即视为连通）
+# 检查网络连通性（ICMP 优先；单个目标 1 包、最多等 2 秒，避免离线时长时间阻塞）
+# ICMP 全部失败时用 HTTP 兜底（上游禁 ICMP 但能上网的场景）
 # PING_TARGETS 支持空格分隔多个IP，如 '223.5.5.5 119.29.29.29'
 check_connectivity() {
     local targets="${PING_TARGETS:-$PING_TARGET}"
+    local target
     for target in $targets; do
-        ping -c 3 -W 5 "$target" >/dev/null 2>&1 && return 0
+        ping -c 1 -W 2 "$target" >/dev/null 2>&1 && return 0
     done
+    if command -v curl >/dev/null 2>&1; then
+        curl -s --max-time 3 -o /dev/null "http://www.baidu.com" 2>/dev/null && return 0
+    fi
     return 1
+}
+
+# 把重试次数限制在 [1, cap] 内（AUTO_SWITCH_MAX_RETRIES 作为上限配置，但实际阶段等待需要封顶）
+# 两个参数都先做数字校验，避免非数字写入 conf 时 [ -gt ] 向 stderr 报错污染 CGI 返回的 JSON
+clamp_retries() {
+    local v="$1"
+    local cap="$2"
+    case "$cap" in ''|*[!0-9]*) cap=25 ;; esac
+    [ "$cap" -lt 1 ] && cap=1
+    case "$v" in ''|*[!0-9]*) v="$cap" ;; esac
+    [ "$v" -lt 1 ] && v=1
+    [ "$v" -gt "$cap" ] && v="$cap"
+    echo "$v"
 }
 
 # 返回统一格式的错误信息
@@ -341,6 +364,70 @@ get_sta_section() {
     uci show wireless | grep -E "mode='?sta'?" | head -1 | cut -d. -f2
 }
 
+# 查找指定 wifi-device 下的 AP 配置段名（优先按 device+mode 动态查找，回退 default_<device>）
+get_ap_section_for_device() {
+    local device="$1"
+    local sec
+    for sec in $(uci show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)\.device='$device'$/\1/p"); do
+        if [ "$(uci -q get wireless."$sec".mode)" = "ap" ]; then
+            echo "$sec"
+            return 0
+        fi
+    done
+    echo "default_$device"
+}
+
+# 判断某个 wifi-device 上是否存在 STA 接口
+radio_has_sta() {
+    local device="$1"
+    local sec
+    for sec in $(uci show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)\.mode='sta'$/\1/p"); do
+        [ "$(uci -q get wireless."$sec".device)" = "$device" ] && return 0
+    done
+    return 1
+}
+
+# 校验 SSID：非空且 UTF-8 字节数 1-32（中文 1 字 3 字节，不能只按字符数算）
+validate_ssid() {
+    local s="$1"
+    [ -n "$s" ] || return 1
+    local bytes
+    bytes=$(printf '%s' "$s" | wc -c | tr -cd '0-9')
+    [ -n "$bytes" ] && [ "$bytes" -ge 1 ] && [ "$bytes" -le 32 ]
+}
+
+# 确保 wwan / wwan6 网络接口存在（已存在则保留用户自定义配置，不覆盖）
+ensure_wwan_network() {
+    if ! uci -q get network.wwan >/dev/null 2>&1; then
+        uci set network.wwan=interface || return 1
+        uci set network.wwan.proto='dhcp' || return 1
+    fi
+    if ! uci -q get network.wwan6 >/dev/null 2>&1; then
+        uci set network.wwan6=interface || return 1
+        uci set network.wwan6.proto='dhcpv6' || return 1
+        uci set network.wwan6.device='@wwan' || return 1
+        uci set network.wwan6.reqaddress='try' || return 1
+        uci set network.wwan6.reqprefix='no' || return 1
+        uci set network.wwan6.sourcefilter='0' || return 1
+    fi
+    return 0
+}
+
+# 确保 wan 防火墙区域包含 wwan 和 wwan6（去重，避免重复 add_list）
+ensure_wan_zone_networks() {
+    local wan_zone existing net
+    wan_zone=$(uci show firewall 2>/dev/null | grep "name='wan'" | head -1 | cut -d. -f2)
+    [ -z "$wan_zone" ] && wan_zone="@zone[1]"
+    existing=$(uci -q show firewall."$wan_zone".network 2>/dev/null)
+    for net in wwan wwan6; do
+        case "$existing" in
+            *"'$net'"*) ;;
+            *) uci add_list firewall."$wan_zone".network="$net" || return 1 ;;
+        esac
+    done
+    return 0
+}
+
 # 校验 WiFi 密码 (只允许可见 ASCII 字符, 8-63位)
 validate_password() {
     local pwd="$1"
@@ -363,11 +450,11 @@ validate_password() {
 # STA_NETWORK_RESULT 保存唯一STA接口的network名称
 get_single_sta_network() {
     local wireless_status=$(ubus call network.wireless status 2>/dev/null)
-    
+
     # 统计STA接口数量
     STA_NETWORK_COUNT=$(echo "$wireless_status" | jsonfilter -e '@.*.interfaces[@.config.mode="sta"]' 2>/dev/null | grep -c '"section"')
     STA_NETWORK_RESULT=""
-    
+
     if [ "$STA_NETWORK_COUNT" -eq 1 ]; then
         # 只有1个STA时返回其network名称
         STA_NETWORK_RESULT=$(echo "$wireless_status" | jsonfilter -e '@.*.interfaces[@.config.mode="sta"].config.network[0]' 2>/dev/null)
@@ -378,21 +465,21 @@ get_single_sta_network() {
 get_status() {
     local sta_info sta_ssid sta_key sta_band sta_network sta_ifname bridge_status network_status
     local wireless_status sta_count relay_enabled sta_section
-    
+
     # 获取wireless状态并统计STA接口数量
     wireless_status=$(ubus call network.wireless status 2>/dev/null)
     sta_count=$(echo "$wireless_status" | jsonfilter -e '@.*.interfaces[@.config.mode="sta"]' 2>/dev/null | grep -c '"section"')
-    
+
     # 获取所有STA接口信息
     local all_sta_info=$(echo "$wireless_status" | jsonfilter -e '@.*.interfaces[@.config.mode="sta"]' 2>/dev/null)
-    
+
     # 判断中继是否开启
     if [ "$sta_count" -gt 0 ]; then
         relay_enabled=1
     else
         relay_enabled=0
     fi
-    
+
     # 无STA接口时返回基本状态（不报错）
     if [ -z "$all_sta_info" ]; then
         json_init
@@ -409,7 +496,7 @@ get_status() {
         json_dump
         return
     fi
-    
+
     # 多STA时优先选择up=true的接口
     sta_info=""
     if [ "$sta_count" -gt 1 ]; then
@@ -424,22 +511,22 @@ get_status() {
                 fi
             fi
         done > /tmp/wx_active_sta.$$
-        
+
         if [ -s /tmp/wx_active_sta.$$ ]; then
             sta_info=$(cat /tmp/wx_active_sta.$$)
             rm -f /tmp/wx_active_sta.$$
         fi
     fi
-    
+
     # 如果没找到活跃的，使用第一行
     [ -z "$sta_info" ] && sta_info=$(echo "$all_sta_info" | head -1)
-    
+
     sta_ssid=$(echo "$sta_info" | jsonfilter -e '@.config.ssid' 2>/dev/null)
     sta_key=$(echo "$sta_info" | jsonfilter -e '@.config.key' 2>/dev/null)
     sta_network=$(echo "$sta_info" | jsonfilter -e '@.config.network[0]' 2>/dev/null)
     sta_ifname=$(echo "$sta_info" | jsonfilter -e '@.ifname' 2>/dev/null)
     sta_section=$(echo "$sta_info" | jsonfilter -e '@.section' 2>/dev/null)
-    
+
     # 获取频段 - 通过iwinfo获取频率判断
     # iwinfo输出格式: "Mode: Client  Channel: 40 (5.200 GHz)  HT Mode: NOHT"
     # 需要提取括号内的频率值(如5.200或5)，转换为MHz后判断
@@ -464,7 +551,7 @@ get_status() {
             *) sta_band="未知" ;;
         esac
     fi
-    
+
     # 检查桥接状态
     if [ -n "$sta_ifname" ]; then
         local essid=$(iwinfo "$sta_ifname" info 2>/dev/null | awk -F'"' '/ESSID/{print $2}')
@@ -476,20 +563,27 @@ get_status() {
     else
         bridge_status="接口不存在"
     fi
-    
-    # 检查网络状态
-    if check_connectivity; then
+
+    # 检查网络状态：接口 down 时直接判失败（毫秒级）；接口 up 时再用与 auto_switch 相同的
+    # 连通性探测确认能否上网，避免“有 IP 但无外网”时状态页显示正常而自动切换仍在切
+    local sta_up=""
+    if [ -n "$sta_network" ]; then
+        sta_up=$(ubus call network.interface."$sta_network" status 2>/dev/null | jsonfilter -e '@.up' 2>/dev/null)
+    fi
+    if [ "$sta_up" = "false" ]; then
+        network_status="连接失败"
+    elif check_connectivity; then
         network_status="连接成功"
     else
         network_status="连接失败"
     fi
-    
+
     # 获取信号强度 (dBm)
     local signal=""
     if [ -n "$sta_ifname" ]; then
         signal=$(iwinfo "$sta_ifname" assoclist 2>/dev/null | awk 'NR==1 {print $2}')
     fi
-    
+
     json_init
     json_add_string "ssid" "$sta_ssid"
     json_add_string "key" "$sta_key"
@@ -507,7 +601,7 @@ get_status() {
 # 获取无线设置
 get_wireless_settings() {
     local device_2g device_5g
-    
+
     # 查找2.4G和5G设备
     for dev in $(uci show wireless | grep "\.band=" | cut -d. -f2); do
         local band=$(uci get wireless."$dev".band 2>/dev/null)
@@ -516,36 +610,38 @@ get_wireless_settings() {
             5g) device_5g="$dev" ;;
         esac
     done
-    
+
     json_init
-    
+
     # 2.4G设置
     if [ -n "$device_2g" ]; then
-        json_add_string "disabled_2g" "$(uci get wireless.default_$device_2g.disabled 2>/dev/null || echo 'false')"
-        json_add_string "ssid_2g" "$(uci get wireless.default_$device_2g.ssid 2>/dev/null)"
-        json_add_string "key_2g" "$(uci get wireless.default_$device_2g.key 2>/dev/null)"
+        local ap_2g=$(get_ap_section_for_device "$device_2g")
+        json_add_string "disabled_2g" "$(uci get wireless."$ap_2g".disabled 2>/dev/null || echo 'false')"
+        json_add_string "ssid_2g" "$(uci get wireless."$ap_2g".ssid 2>/dev/null)"
+        json_add_string "key_2g" "$(uci get wireless."$ap_2g".key 2>/dev/null)"
         json_add_string "channel_2g" "$(uci get wireless.$device_2g.channel 2>/dev/null)"
         json_add_string "htmode_2g" "$(uci get wireless.$device_2g.htmode 2>/dev/null)"
-        json_add_string "hidden_2g" "$(uci get wireless.default_$device_2g.hidden 2>/dev/null || echo 'false')"
+        json_add_string "hidden_2g" "$(uci get wireless."$ap_2g".hidden 2>/dev/null || echo 'false')"
     fi
-    
+
     # 5G设置
     if [ -n "$device_5g" ]; then
-        json_add_string "disabled_5g" "$(uci get wireless.default_$device_5g.disabled 2>/dev/null || echo 'false')"
-        json_add_string "ssid_5g" "$(uci get wireless.default_$device_5g.ssid 2>/dev/null)"
-        json_add_string "key_5g" "$(uci get wireless.default_$device_5g.key 2>/dev/null)"
+        local ap_5g=$(get_ap_section_for_device "$device_5g")
+        json_add_string "disabled_5g" "$(uci get wireless."$ap_5g".disabled 2>/dev/null || echo 'false')"
+        json_add_string "ssid_5g" "$(uci get wireless."$ap_5g".ssid 2>/dev/null)"
+        json_add_string "key_5g" "$(uci get wireless."$ap_5g".key 2>/dev/null)"
         json_add_string "channel_5g" "$(uci get wireless.$device_5g.channel 2>/dev/null)"
         json_add_string "htmode_5g" "$(uci get wireless.$device_5g.htmode 2>/dev/null)"
-        json_add_string "hidden_5g" "$(uci get wireless.default_$device_5g.hidden 2>/dev/null || echo 'false')"
+        json_add_string "hidden_5g" "$(uci get wireless."$ap_5g".hidden 2>/dev/null || echo 'false')"
     fi
-    
+
     json_dump
 }
 
 # 保存无线设置
 save_wireless_settings() {
     local device_2g device_5g
-    
+
     # 查找设备
     for dev in $(uci show wireless | grep "\.band=" | cut -d. -f2); do
         local band=$(uci get wireless."$dev".band 2>/dev/null)
@@ -554,16 +650,22 @@ save_wireless_settings() {
             5g) device_5g="$dev" ;;
         esac
     done
-    
+
     # 解析输入参数
     json_load "$1"
-    
-    local d2g d5g k2g k5g
+
+    local d2g d5g k2g k5g s2g s5g c2g c5g h2g h5g
     json_get_var d2g disabled_2g
     json_get_var d5g disabled_5g
     json_get_var k2g key_2g
     json_get_var k5g key_5g
-    
+    json_get_var s2g ssid_2g
+    json_get_var s5g ssid_5g
+    json_get_var c2g channel_2g
+    json_get_var c5g channel_5g
+    json_get_var h2g htmode_2g
+    json_get_var h5g htmode_5g
+
     # P0 安全校验：禁止同时关闭两个 WiFi
     if [ "$d2g" = "1" ] && [ "$d5g" = "1" ]; then
         json_init
@@ -572,9 +674,29 @@ save_wireless_settings() {
         json_dump
         return
     fi
-    
+
+    # SSID 合法性校验（按 UTF-8 字节数，1-32 字节）
+    if [ "$d2g" != "1" ]; then
+        if ! validate_ssid "$s2g"; then
+            json_init
+            json_add_string "status" "error"
+            json_add_string "message" "2.4G WiFi名称无效：不能为空且不能超过32字节（中文约10个字）"
+            json_dump
+            return
+        fi
+    fi
+    if [ "$d5g" != "1" ]; then
+        if ! validate_ssid "$s5g"; then
+            json_init
+            json_add_string "status" "error"
+            json_add_string "message" "5G WiFi名称无效：不能为空且不能超过32字节（中文约10个字）"
+            json_dump
+            return
+        fi
+    fi
+
     # 密码合法性校验
-    if [ "$d2g" = "0" ] && [ -n "$k2g" ]; then
+    if [ "$d2g" != "1" ]; then
         if ! validate_password "$k2g"; then
             json_init
             json_add_string "status" "error"
@@ -583,8 +705,8 @@ save_wireless_settings() {
             return
         fi
     fi
-    
-    if [ "$d5g" = "0" ] && [ -n "$k5g" ]; then
+
+    if [ "$d5g" != "1" ]; then
         if ! validate_password "$k5g"; then
             json_init
             json_add_string "status" "error"
@@ -594,40 +716,66 @@ save_wireless_settings() {
         fi
     fi
 
+    # 中继所在射频的 AP 必须与 STA 同信道：禁止把该射频信道固定到非 auto
+    if [ -n "$device_2g" ] && radio_has_sta "$device_2g" && [ -n "$c2g" ] && [ "$c2g" != "auto" ]; then
+        json_init
+        json_add_string "status" "error"
+        json_add_string "message" "2.4G 正用于中继，信道必须保持“自动”，否则 AP 与 STA 无法同信道"
+        json_dump
+        return
+    fi
+    if [ -n "$device_5g" ] && radio_has_sta "$device_5g" && [ -n "$c5g" ] && [ "$c5g" != "auto" ]; then
+        json_init
+        json_add_string "status" "error"
+        json_add_string "message" "5G 正用于中继，信道必须保持“自动”，否则 AP 与 STA 无法同信道"
+        json_dump
+        return
+    fi
+
+    # 中继射频带宽限制：5G 160MHz 只能落在 36-64/100-128，与上游信道（如 149-161）不兼容，
+    # 设成 HE160 会迫使射频切频导致 STA 掉线，因此中继射频不允许 HE160
+    if [ -n "$device_5g" ] && radio_has_sta "$device_5g" && [ "$h5g" = "HE160" ]; then
+        json_init
+        json_add_string "status" "error"
+        json_add_string "message" "5G 正用于中继，带宽不能设为 160MHz，请选择 80MHz 或更低"
+        json_dump
+        return
+    fi
+
     # 保存2.4G设置
     if [ -n "$device_2g" ]; then
-        local val
-        json_get_var val disabled_2g && uci set wireless.default_$device_2g.disabled="$val"
-        json_get_var val ssid_2g && uci set wireless.default_$device_2g.ssid="$val"
-        json_get_var val key_2g && uci set wireless.default_$device_2g.key="$val"
+        local val ap_2g=$(get_ap_section_for_device "$device_2g")
+        json_get_var val disabled_2g && uci set wireless."$ap_2g".disabled="$val"
+        json_get_var val ssid_2g && uci set wireless."$ap_2g".ssid="$val"
+        json_get_var val key_2g && uci set wireless."$ap_2g".key="$val"
         json_get_var val channel_2g && uci set wireless.$device_2g.channel="$val"
         json_get_var val htmode_2g && uci set wireless.$device_2g.htmode="$val"
         json_get_var val hidden_2g && {
             if [ "$val" = "true" ] || [ "$val" = "1" ]; then
-                uci set wireless.default_$device_2g.hidden="1"
+                uci set wireless."$ap_2g".hidden="1"
             else
-                uci delete wireless.default_$device_2g.hidden 2>/dev/null
+                uci delete wireless."$ap_2g".hidden 2>/dev/null
             fi
         }
     fi
-    
+
     # 保存5G设置
     if [ -n "$device_5g" ]; then
-        local val
-        json_get_var val disabled_5g && uci set wireless.default_$device_5g.disabled="$val"
-        json_get_var val ssid_5g && uci set wireless.default_$device_5g.ssid="$val"
-        json_get_var val key_5g && uci set wireless.default_$device_5g.key="$val"
+        local val ap_5g=$(get_ap_section_for_device "$device_5g")
+        json_get_var val disabled_5g && uci set wireless."$ap_5g".disabled="$val"
+        json_get_var val ssid_5g && uci set wireless."$ap_5g".ssid="$val"
+        json_get_var val key_5g && uci set wireless."$ap_5g".key="$val"
         json_get_var val channel_5g && uci set wireless.$device_5g.channel="$val"
         json_get_var val htmode_5g && uci set wireless.$device_5g.htmode="$val"
         json_get_var val hidden_5g && {
             if [ "$val" = "true" ] || [ "$val" = "1" ]; then
-                uci set wireless.default_$device_5g.hidden="1"
+                uci set wireless."$ap_5g".hidden="1"
             else
-                uci delete wireless.default_$device_5g.hidden 2>/dev/null
+                uci delete wireless."$ap_5g".hidden 2>/dev/null
             fi
         }
     fi
-    
+
     if ! uci commit wireless; then
         json_error_response "无线配置提交失败"
         return
@@ -654,7 +802,11 @@ connect() {
         json_error_response "请输入WiFi名称"
         return
     fi
-    
+    if ! validate_ssid "$ssid"; then
+        json_error_response "WiFi名称无效：不能超过32字节（中文约10个字）"
+        return
+    fi
+
     # 校验密码
     if [ "$encryption" != "none" ] && [ "$encryption" != "owe" ]; then
         if ! validate_password "$key"; then
@@ -665,13 +817,13 @@ connect() {
             return
         fi
     fi
-    
+
     # 标准化band格式
     case "$band" in
         2g|2G|2.4g|2.4G) band="2g" ;;
         5g|5G) band="5g" ;;
     esac
-    
+
     # 查找对应频段的设备
     local target_device
     for dev in $(uci show wireless | grep "\.band=" | cut -d. -f2); do
@@ -681,7 +833,7 @@ connect() {
             break
         fi
     done
-    
+
     if [ -z "$target_device" ]; then
         json_init
         json_add_string "status" "error"
@@ -689,15 +841,15 @@ connect() {
         json_dump
         return
     fi
-    
+
     # 查找STA接口
     local sta_section=$(get_sta_section)
-    
+
     # 如果没有STA接口，自动创建中继模式
     if [ -z "$sta_section" ]; then
         log_message "未找到STA接口，自动创建中继模式"
         sta_section="wifinet_sta"
-        
+
         # 1. 创建无线STA接口
         if ! {
             uci set wireless.wifinet_sta=wifi-iface &&
@@ -706,35 +858,31 @@ connect() {
             uci set wireless.wifinet_sta.network='wwan' &&
             uci set wireless.wifinet_sta.ssid="$ssid" &&
             uci set wireless.wifinet_sta.encryption="$encryption" &&
-            { [ -z "$key" ] || uci set wireless.wifinet_sta.key="$key"; }
+            { [ -z "$key" ] || uci set wireless.wifinet_sta.key="$key"; } &&
+            uci set wireless."$target_device".channel='auto'
         }; then
             json_error_response "无线STA配置失败"
             return
         fi
-        
-        # 2. 创建网络接口
-        if ! {
-            uci set network.wwan=interface &&
-            uci set network.wwan.proto='dhcp'
-        }; then
+
+        # 2. 创建/保留网络接口（已存在则保留用户自定义配置）
+        if ! ensure_wwan_network; then
             json_error_response "中继网络配置失败"
             return
         fi
-        
-        # 3. 动态获取WAN zone并添加wwan
-        local wan_zone=$(uci show firewall | grep "name='wan'" | head -1 | cut -d. -f2)
-        [ -z "$wan_zone" ] && wan_zone="@zone[1]"
-        if ! uci add_list firewall."$wan_zone".network='wwan'; then
+
+        # 3. 动态获取WAN zone并确保 wwan/wwan6 在区域内（去重）
+        if ! ensure_wan_zone_networks; then
             json_error_response "防火墙配置失败"
             return
         fi
-        
+
         # 4. 提交并应用
         if ! uci commit wireless || ! uci commit network || ! uci commit firewall; then
             json_error_response "中继配置提交失败"
             return
         fi
-        
+
         # 5. 重载无线+网络+防火墙 (fail-open, 见 reload_network_full 注释)
         reload_network_full
         wait_for_sta_connection "$ssid" "wwan"
@@ -756,7 +904,9 @@ connect() {
             uci set wireless."$sta_section".device="$target_device" &&
             uci set wireless."$sta_section".ssid="$ssid" &&
             uci set wireless."$sta_section".encryption="$encryption" &&
-            uci set wireless."$sta_section".key="$key"
+            uci set wireless."$sta_section".key="$key" &&
+            uci set wireless."$sta_section".disabled='0' &&
+            uci set wireless."$target_device".channel='auto'
         }; then
             json_error_response "无线STA配置失败"
             return
@@ -773,13 +923,15 @@ connect() {
             return
         fi
 
-        log_message "手动连接热点: $ssid 密码: $key 频段: $band 加密: $encryption"
+        log_message "手动连接热点: $ssid 频段: $band 加密: $encryption"
     fi
 
     json_init
     json_add_string "status" "success"
     if [ "$wait_rc" = "2" ]; then
         json_add_string "message" "已连接到 $ssid，正在获取IP地址"
+    elif [ "$wait_rc" = "3" ]; then
+        json_add_string "message" "配置已保存，但暂时无法读取无线状态，请稍后刷新确认"
     else
         json_add_string "message" "WiFi配置已更新"
     fi
@@ -796,13 +948,21 @@ get_known_networks() {
 save_network() {
     init_config
     json_load "$1"
-    
+
     local name encryption password band
     json_get_var name name
     json_get_var encryption encryption
     json_get_var password password
     json_get_var band band
-    
+
+    if ! validate_ssid "$name"; then
+        json_init
+        json_add_string "status" "error"
+        json_add_string "message" "WiFi名称无效：不能为空且不能超过32字节（中文约10个字）"
+        json_dump
+        return
+    fi
+
     # 校验密码
     if [ "$encryption" != "none" ] && [ "$encryption" != "owe" ]; then
         if ! validate_password "$password"; then
@@ -813,14 +973,14 @@ save_network() {
             return
         fi
     fi
-    
+
     local current_time=$(date "+%Y-%m-%d %H:%M:%S")
-    
+
     # 使用辅助函数更新配置（兼容 OpenWRT）
     json_save_wifi "$name" "$encryption" "$password" "$band" "$current_time"
-    
-    log_message "保存热点: $name 密码: $password 频段: $band 加密: $encryption"
-    
+
+    log_message "保存热点: $name 频段: $band 加密: $encryption"
+
     json_init
     json_add_string "status" "success"
     json_add_string "message" "热点已保存"
@@ -854,13 +1014,13 @@ delete_networks() {
 # 保存排序 (仅更新 wifi 列表，保留其他状态)
 save_order() {
     init_config
-    
+
     # 使用 jshn 解析输入的 wifi 数组
     json_load "$1"
-    
+
     local wifi_array_type
     json_get_type wifi_array_type wifi
-    
+
     if [ "$wifi_array_type" != "array" ]; then
         json_init
         json_add_string "status" "error"
@@ -868,7 +1028,7 @@ save_order() {
         json_dump
         return
     fi
-    
+
     # 防御性校验：输入数量不能少于现有数量（防止误覆盖导致数据丢失）
     local existing_count=$(json_get_wifi_count)
     local input_count=1
@@ -878,7 +1038,7 @@ save_order() {
     done
     input_count=$((input_count - 1))
     json_select ..
-    
+
     if [ "$existing_count" -gt 0 ] && [ "$input_count" -eq 0 ]; then
         json_init
         json_add_string "status" "error"
@@ -886,7 +1046,7 @@ save_order() {
         json_dump
         return
     fi
-    
+
     # 构建新的 wifi JSON 数组
     local new_wifi="["
     local idx=1
@@ -900,16 +1060,16 @@ save_order() {
         json_get_var band band
         json_get_var last_updated last_updated
         json_select ..
-        
+
         [ $idx -gt 1 ] && new_wifi="$new_wifi,"
         new_wifi="$new_wifi$(json_wifi_entry "$name" "$encryption" "$password" "$band" "$last_updated")"
         idx=$((idx + 1))
     done
     new_wifi="$new_wifi]"
-    
+
     # 使用辅助函数重写配置
     json_rewrite_wifi "$new_wifi"
-    
+
     json_init
     json_add_string "status" "success"
     json_add_string "message" "排序已保存"
@@ -922,13 +1082,17 @@ save_order() {
 push_message() {
     # 检查推送开关
     [ "$WXPUSHER_ENABLED" != "1" ] && return
-    
+
     local summary="$1"
     local content="$2"
-    
-    # 发送推送
-    local json_data="{\"appToken\":\"$WX_APP_TOKEN\",\"summary\":\"$summary\",\"content\":\"$content\",\"uids\":[\"$WX_MY_UID\"]}"
-    curl -s -X POST -H "Content-Type: application/json" \
+
+    # 发送推送（summary/content 做 JSON 转义，避免 SSID 含引号破坏 JSON）
+    local safe_token=$(json_escape "$WX_APP_TOKEN")
+    local safe_summary=$(json_escape "$summary")
+    local safe_content=$(json_escape "$content")
+    local safe_uid=$(json_escape "$WX_MY_UID")
+    local json_data="{\"appToken\":\"$safe_token\",\"summary\":\"$safe_summary\",\"content\":\"$safe_content\",\"uids\":[\"$safe_uid\"]}"
+    curl -s --connect-timeout 5 --max-time 15 -X POST -H "Content-Type: application/json" \
         -d "$json_data" \
         "$WXPUSHER_API_URL" >/dev/null 2>&1
 }
@@ -936,7 +1100,7 @@ push_message() {
 # 测试推送消息
 test_push() {
     init_config
-    
+
     # 检查配置
     if [ -z "$WX_APP_TOKEN" ] || [ -z "$WX_MY_UID" ]; then
         json_init
@@ -945,17 +1109,22 @@ test_push() {
         json_dump
         return
     fi
-    
+
     # 获取设备名称
     local device_name=$(uci get system.@system[0].hostname 2>/dev/null || echo "路由器")
     local timestamp=$(date '+%Y-%m-%d %H:%M:%S')
-    
+
     # 发送测试消息
-    local json_data="{\"appToken\":\"$WX_APP_TOKEN\",\"summary\":\"[$device_name] 测试推送\",\"content\":\"这是一条测试消息\\n时间: $timestamp\",\"uids\":[\"$WX_MY_UID\"]}"
-    local response=$(curl -s -X POST -H "Content-Type: application/json" \
+    local safe_token=$(json_escape "$WX_APP_TOKEN")
+    local safe_summary=$(json_escape "[$device_name] 测试推送")
+    local safe_content=$(json_escape "这是一条测试消息")
+    safe_content="$safe_content\\n时间: $timestamp"
+    local safe_uid=$(json_escape "$WX_MY_UID")
+    local json_data="{\"appToken\":\"$safe_token\",\"summary\":\"$safe_summary\",\"content\":\"$safe_content\",\"uids\":[\"$safe_uid\"]}"
+    local response=$(curl -s --connect-timeout 5 --max-time 15 -X POST -H "Content-Type: application/json" \
         -d "$json_data" \
         "$WXPUSHER_API_URL" 2>&1)
-    
+
     # 检查响应
     if echo "$response" | grep -q '"success":true'; then
         json_init
@@ -973,11 +1142,52 @@ test_push() {
 # 自动切换热点
 auto_switch() {
     init_config
-    
+
+    # 单实例锁：cron 每 11 分钟触发一次，而一次切换可能持续数分钟，必须防止重叠执行
+    local lock_file="/tmp/wx_auto_switch.lock"
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>"$lock_file" 2>/dev/null || { json_error_response "无法创建锁文件"; return; }
+        if ! flock -n 9; then
+            log_message "已有自动切换任务在运行，跳过本次"
+            json_init
+            json_add_string "status" "warning"
+            json_add_string "message" "已有切换任务在运行，跳过本次"
+            json_dump
+            return
+        fi
+    else
+        # 无 flock 时的兜底锁：目录锁不会自动释放，超过 15 分钟视为上次异常退出遗留
+        local got_lock=0
+        if mkdir "$lock_file.d" 2>/dev/null; then
+            got_lock=1
+        else
+            local lock_ts=$(date -r "$lock_file.d" +%s 2>/dev/null)
+            if [ -n "$lock_ts" ] && [ $(( $(date +%s) - lock_ts )) -gt 900 ] && rmdir "$lock_file.d" 2>/dev/null && mkdir "$lock_file.d" 2>/dev/null; then
+                got_lock=1
+            fi
+        fi
+        if [ "$got_lock" != "1" ]; then
+            log_message "已有自动切换任务在运行，跳过本次"
+            json_init
+            json_add_string "status" "warning"
+            json_add_string "message" "已有切换任务在运行，跳过本次"
+            json_dump
+            return
+        fi
+        trap 'rmdir "$lock_file.d" 2>/dev/null' EXIT INT TERM
+    fi
+
+    # RESTART_THRESHOLD 兜底：0/非数字会导致每次切换都触发重启或比较报错
+    local restart_threshold="${RESTART_THRESHOLD:-10}"
+    case "$restart_threshold" in ''|*[!0-9]*) restart_threshold=10 ;; esac
+    [ "$restart_threshold" -lt 1 ] && restart_threshold=10
+    local retry_interval="${RETRY_WIFI_INTERVAL:-688}"
+    case "$retry_interval" in ''|*[!0-9]*) retry_interval=688 ;; esac
+
     # 动态获取STA接口的network名称
     get_single_sta_network
     local sta_network="$STA_NETWORK_RESULT"
-    
+
     # 检查STA接口数量
     if [ "$STA_NETWORK_COUNT" -eq 0 ]; then
         log_message "错误：未检测到STA接口"
@@ -987,7 +1197,7 @@ auto_switch() {
         json_dump
         return
     fi
-    
+
     if [ "$STA_NETWORK_COUNT" -gt 1 ]; then
         log_message "错误：检测到多个STA接口($STA_NETWORK_COUNT个)，请删除多余接口"
         json_init
@@ -996,14 +1206,14 @@ auto_switch() {
         json_dump
         return
     fi
-    
+
     # 获取当前连接的热点名称
     local sta_section=$(get_sta_section)
     local current_ssid=$(uci get wireless."$sta_section".ssid 2>/dev/null)
-    
+
     # 先检查热点数量（必须有2个以上才能切换）
     local wifi_count=$(json_get_wifi_count)
-    
+
     if [ -z "$wifi_count" ] || [ "$wifi_count" -eq 0 ]; then
         log_message "错误：没有已知热点可切换"
         json_init
@@ -1012,7 +1222,7 @@ auto_switch() {
         json_dump
         return
     fi
-    
+
     if [ "$wifi_count" -eq 1 ]; then
         log_message "只有一个热点，无法切换"
         json_init
@@ -1021,7 +1231,7 @@ auto_switch() {
         json_dump
         return
     fi
-    
+
     # 再检查网络连通性
     if check_connectivity; then
         json_init
@@ -1030,9 +1240,9 @@ auto_switch() {
         json_dump
         return
     fi
-    
+
     log_message "网络不通，开始切换 (当前: $current_ssid)"
-    
+
     # 检查STA接口
     if [ -z "$sta_section" ]; then
         log_message "错误：未找到STA接口"
@@ -1042,7 +1252,7 @@ auto_switch() {
         json_dump
         return
     fi
-    
+
     # 遍历热点尝试连接
     local i=0
     while [ $i -lt $wifi_count ]; do
@@ -1052,17 +1262,17 @@ auto_switch() {
         local band=$(json_get_wifi_field $i "band")
         local last_updated=$(json_get_wifi_field $i "last_updated")
         local wifi_index=$i
-        
+
         i=$((i + 1))
-        
+
         [ -z "$name" ] || [ "$name" = "null" ] && continue
-        
+
         # 跳过当前已连接的热点
         if [ "$name" = "$current_ssid" ]; then
             log_message "跳过当前热点: $name"
             continue
         fi
-        
+
         # 检查是否在冷却时间内（防止短时间重复连接）
         if [ -n "$last_updated" ] && [ "$last_updated" != "null" ]; then
             # BusyBox date 不接受 ISO 8601 的 T 分隔符，直接使用保存的格式
@@ -1070,20 +1280,20 @@ auto_switch() {
             if [ -n "$last_ts" ]; then
                 local now_ts=$(date +%s)
                 local diff=$((now_ts - last_ts))
-                if [ $diff -lt $RETRY_WIFI_INTERVAL ]; then
-                    local remain=$((RETRY_WIFI_INTERVAL - diff))
+                if [ $diff -lt "$retry_interval" ]; then
+                    local remain=$((retry_interval - diff))
                     log_message "跳过 $name: 冷却中，还需等待 ${remain} 秒"
                     continue
                 fi
             fi
         fi
-        
+
         # 标准化band格式
         case "$band" in
             2g|2G|2.4g|2.4G) band="2g" ;;
             5g|5G) band="5g" ;;
         esac
-        
+
         # 查找对应频段设备
         local target_device=""
         for dev in $(uci show wireless | grep "\.band=" | cut -d. -f2); do
@@ -1093,56 +1303,58 @@ auto_switch() {
                 break
             fi
         done
-        
+
         if [ -z "$target_device" ]; then
             log_message "未找到频段 $band 对应的设备，跳过 $name"
             continue
         fi
-        
+
         log_message "尝试连接: $name (频段: $band, 加密: $encryption)"
-        
+
         # 更新last_updated时间戳（防止短时间内重复尝试）
         local current_time=$(date "+%Y-%m-%d %H:%M:%S")
         json_update_wifi_timestamp "$wifi_index" "$current_time"
-        
-        # 配置并重启WiFi
+
+        # 配置并重启WiFi（AP 与 STA 同射频，信道必须 auto 才能跟随上游）
         uci set wireless."$sta_section".device="$target_device"
         uci set wireless."$sta_section".ssid="$name"
         uci set wireless."$sta_section".encryption="$encryption"
         uci set wireless."$sta_section".key="$password"
+        uci set wireless."$target_device".channel='auto'
         if ! uci commit wireless; then
             json_error_response "自动切换配置提交失败"
             return
         fi
         reload_wireless
-        
+
         # 核心逻辑修改：统计 SWITCH_COUNT (wifi 重载次数)
         # 只要执行了 wifi reload，无论后续连接成功与否，都要累加计数
         # 这是为了准确追踪无线驱动被重置的次数，防范累积性故障
         local switch_count=$(json_get_cq_times)
         switch_count=$((switch_count + 1))
         json_set_cq_times "$switch_count"
-        log_message "WiFi配置已应用，累计切换次数: $switch_count/$RESTART_THRESHOLD"
-        
+        log_message "WiFi配置已应用，累计切换次数: $switch_count/$restart_threshold"
+
         # 立即检查是否达到重启阈值（修复：避免成功连接时跳过检查导致计数无限增长）
-        if [ "$switch_count" -ge "$RESTART_THRESHOLD" ]; then
-            log_message "⚠️ 累计切换次数达到阈值($switch_count/$RESTART_THRESHOLD)，执行自动重启以恢复无线网卡状态"
+        if [ "$switch_count" -ge "$restart_threshold" ]; then
+            log_message "⚠️ 累计切换次数达到阈值($switch_count/$restart_threshold)，执行自动重启以恢复无线网卡状态"
             json_set_cq_times 0
-            ( sleep "$REBOOT_DELAY_TIME" && reboot ) &
-            
+            ( sleep "$REBOOT_DELAY_TIME" && reboot ) >/dev/null 2>&1 </dev/null &
+
             json_init
             json_add_string "status" "warning"
             json_add_string "message" "累计且频繁切换次数过多，系统即将自动重启以保护设备"
             json_dump
             return
         fi
-        
+
         log_message "等待设备就绪..."
-        
+
         # 等待设备名称获取
         local sta_ifname=""
         local retry=0
-        while [ $retry -lt $AUTO_SWITCH_MAX_RETRIES ]; do
+        local device_wait=$(clamp_retries "$DEVICE_WAIT_RETRIES" "$AUTO_SWITCH_MAX_RETRIES")
+        while [ $retry -lt "$device_wait" ]; do
             sleep $((CHECK_WAIT_TIME + 1))
             sta_ifname=$(ubus call network.interface."$sta_network" status 2>/dev/null | jsonfilter -e '@.device' 2>/dev/null)
             if [ -n "$sta_ifname" ]; then
@@ -1150,19 +1362,20 @@ auto_switch() {
                 break
             fi
             retry=$((retry + 1))
-            log_message "等待设备名称... ($retry/$AUTO_SWITCH_MAX_RETRIES)"
+            log_message "等待设备名称... ($retry/$device_wait)"
         done
-        
+
         if [ -z "$sta_ifname" ]; then
             log_message "获取设备名称失败，尝试下一个热点"
             continue
         fi
-        
+
         # 等待WiFi连接
         retry=0
         local connected=0
+        local connect_wait=$(clamp_retries "$CONNECT_WAIT_RETRIES" "$AUTO_SWITCH_MAX_RETRIES")
         log_message "等待WiFi连接..."
-        while [ $retry -lt $AUTO_SWITCH_MAX_RETRIES ]; do
+        while [ $retry -lt "$connect_wait" ]; do
             sleep $CHECK_WAIT_TIME
             local wifi_state=$(iwinfo "$sta_ifname" info 2>/dev/null | grep -o 'ESSID: "[^"]*"' | cut -d'"' -f2)
             if [ "$wifi_state" = "$name" ]; then
@@ -1171,27 +1384,28 @@ auto_switch() {
                 break
             fi
             retry=$((retry + 1))
-            log_message "等待WiFi连接... ($retry/$AUTO_SWITCH_MAX_RETRIES)"
+            log_message "等待WiFi连接... ($retry/$connect_wait)"
         done
-        
+
         if [ $connected -eq 0 ]; then
             log_message "WiFi连接失败: $name，尝试下一个热点"
             continue
         fi
-        
+
         # 检查网络连通性
         retry=0
+        local network_wait=$(clamp_retries "$NETWORK_WAIT_RETRIES" "$AUTO_SWITCH_MAX_RETRIES")
         log_message "检测网络连通性..."
-        while [ $retry -lt $AUTO_SWITCH_MAX_RETRIES ]; do
+        while [ $retry -lt "$network_wait" ]; do
             sleep $CHECK_WAIT_TIME
             if check_connectivity; then
                 log_message "网络已连通！切换成功: $name"
                 # 注意：切换成功不清零计数，因为 wifi reload 本身就有累积副作用
-                
+
                 # 发送推送通知
                 local device_name=$(uci get system.@system[0].hostname 2>/dev/null || echo "路由器")
                 push_message "[$device_name] 通知" "已切换到 $name，网络已恢复正常"
-                
+
                 json_init
                 json_add_string "status" "success"
                 json_add_string "message" "已切换到 $name"
@@ -1199,14 +1413,14 @@ auto_switch() {
                 return
             fi
             retry=$((retry + 1))
-            log_message "网络检测... ($retry/$AUTO_SWITCH_MAX_RETRIES)"
+            log_message "网络检测... ($retry/$network_wait)"
         done
-        
+
         log_message "网络不通: $name，尝试下一个热点"
     done
-    
+
     log_message "自动切换循环结束，所有热点尝试失败"
-    
+
     json_init
     json_add_string "status" "error"
     json_add_string "message" "所有热点尝试失败"
@@ -1218,10 +1432,10 @@ get_log() {
     json_load "$1"
     local lines=""
     json_get_var lines lines
-    
+
     # 默认返回最后50行
     [ -z "$lines" ] && lines=50
-    
+
     if [ ! -f "$LOG_FILE" ]; then
         json_init
         json_add_string "status" "success"
@@ -1229,9 +1443,9 @@ get_log() {
         json_dump
         return
     fi
-    
+
     local log_content=$(tail -n "$lines" "$LOG_FILE" 2>/dev/null)
-    
+
     json_init
     json_add_string "status" "success"
     json_add_string "log" "$log_content"
@@ -1253,28 +1467,33 @@ clear_log() {
 # 获取重试状态
 get_retry_status() {
     init_config
-    
+
     # 从配置文件读取重试状态
     local cq_times
-    
+
     cq_times=$(json_get_cq_times)
-    
+    local s_max="${AUTO_SWITCH_MAX_RETRIES:-25}"
+    local s_threshold="${RESTART_THRESHOLD:-10}"
+    case "$cq_times" in ''|*[!0-9]*) cq_times=0 ;; esac
+    case "$s_max" in ''|*[!0-9]*) s_max=25 ;; esac
+    case "$s_threshold" in ''|*[!0-9]*) s_threshold=10 ;; esac
+
     json_init
     json_add_int "cq_times" "$cq_times"
-    json_add_int "max_retries" "$AUTO_SWITCH_MAX_RETRIES"
-    json_add_int "restart_threshold" "$RESTART_THRESHOLD"
+    json_add_int "max_retries" "$s_max"
+    json_add_int "restart_threshold" "$s_threshold"
     json_dump
 }
 
 # 重置重试计数
 reset_retry_count() {
     init_config
-    
+
     # 重置配置文件中的CQ_TIMES为0
     json_set_cq_times 0
-    
+
     log_message "重试计数已重置为0"
-    
+
     json_init
     json_add_string "status" "success"
     json_add_string "message" "重试计数已重置"
@@ -1287,7 +1506,7 @@ reset_retry_count() {
 get_ap_ifname_by_band() {
     local target_band="$1"
     local wireless_status=$(ubus call network.wireless status 2>/dev/null)
-    
+
     # 遍历所有 device，找到匹配 band 的
     for dev in $(uci show wireless | grep "\.band=" | cut -d. -f2); do
         local dev_band=$(uci get wireless."$dev".band 2>/dev/null)
@@ -1308,16 +1527,16 @@ get_ap_ifname_by_band() {
 # 注意: ubus call iwinfo scan 存在 SSID 缓冲区污染 bug，改用 iwinfo scan 解析文本
 scan_wifi() {
     json_load "$1"
-    
+
     local band
     json_get_var band band
-    
+
     # 规范化 band 参数
     local cache_band="2g"
     case "$band" in
         5g|5G) cache_band="5g" ;;
     esac
-    
+
     # 动态获取扫描接口名
     local scan_device=$(get_ap_ifname_by_band "$cache_band")
     if [ -z "$scan_device" ]; then
@@ -1328,21 +1547,42 @@ scan_wifi() {
         json_dump
         return
     fi
-    
+
     local cache_file="/tmp/wifi_scan_${cache_band}.json"
-    
+
     # 使用 iwinfo scan 并解析文本输出为 JSON（避免 ubus 的 SSID 乱码 bug）
-    local scan_output
-    scan_output=$(iwinfo "$scan_device" scan 2>/dev/null)
-    
+    # 25.12 的 iwinfo(ucode) 扫描偶尔会返回空/无 Cell（实测 5G 约一半概率），
+    # 这里最多重试 3 次，但总耗时控制在约 18 秒内（前端调用超时 30 秒）；
+    # 全部失败时保留旧缓存不清空，避免把可用列表冲掉
+    local scan_output=""
+    local attempt=1
+    local scan_start=$(date +%s)
+    while [ $attempt -le 3 ]; do
+        scan_output=$(iwinfo "$scan_device" scan 2>/dev/null)
+        if echo "$scan_output" | grep -q '^Cell '; then
+            break
+        fi
+        scan_output=""
+        [ $attempt -ge 3 ] && break
+        [ $(( $(date +%s) - scan_start )) -ge 18 ] && break
+        sleep 2
+        attempt=$((attempt + 1))
+    done
+
     if [ -z "$scan_output" ]; then
-        echo '{"results":[]}' > "$cache_file"
-        echo '{"results":[]}'
+        # 扫描失败：优先返回已有缓存，没有缓存才写空结果
+        if [ -s "$cache_file" ] && grep -q '"bssid"' "$cache_file" 2>/dev/null; then
+            cat "$cache_file"
+        else
+            echo '{"results":[]}' > "$cache_file"
+            echo '{"results":[]}'
+        fi
         return
     fi
-    
+
     # 解析 iwinfo scan 文本输出为 JSON（兼容 BusyBox awk）
-    echo "$scan_output" | awk '
+    local parsed
+    parsed=$(echo "$scan_output" | awk '
     BEGIN { printf "{\"results\":[" }
     /^Cell/ {
         if (NR > 1 && bssid != "") print_entry()
@@ -1420,23 +1660,33 @@ scan_wifi() {
         printf "}}"
     }
     END { if (bssid != "") print_entry(); print "]}" }
-    ' | tee "$cache_file"
+    ')
+
+    if echo "$parsed" | grep -q '"bssid"'; then
+        echo "$parsed" > "$cache_file"
+        echo "$parsed"
+    elif [ -s "$cache_file" ] && grep -q '"bssid"' "$cache_file" 2>/dev/null; then
+        cat "$cache_file"
+    else
+        echo '{"results":[]}' > "$cache_file"
+        echo '{"results":[]}'
+    fi
 }
 
 # 获取缓存的扫描结果（永久有效，返回扫描时间让用户自行判断）
 get_cached_scan() {
     json_load "$1"
-    
+
     local band
     json_get_var band band
-    
+
     local cache_band="2g"
     case "$band" in
         5g|5G) cache_band="5g" ;;
     esac
-    
+
     local cache_file="/tmp/wifi_scan_${cache_band}.json"
-    
+
     if [ -f "$cache_file" ]; then
         # 获取文件修改时间作为扫描时间
         local scan_time=$(date -r "$cache_file" "+%Y-%m-%d %H:%M:%S" 2>/dev/null || echo "")
@@ -1457,39 +1707,49 @@ get_settings() {
         json_dump
         return
     fi
-    
+
+    # 数值字段兜底，避免 conf 被手改成非数字时输出非法 JSON
+    local s_enabled="${WXPUSHER_ENABLED:-0}"
+    local s_max="${AUTO_SWITCH_MAX_RETRIES:-25}"
+    local s_interval="${RETRY_WIFI_INTERVAL:-688}"
+    local s_threshold="${RESTART_THRESHOLD:-10}"
+    case "$s_enabled" in 1) ;; *) s_enabled=0 ;; esac
+    case "$s_max" in ''|*[!0-9]*) s_max=25 ;; esac
+    case "$s_interval" in ''|*[!0-9]*) s_interval=688 ;; esac
+    case "$s_threshold" in ''|*[!0-9]*) s_threshold=10 ;; esac
+
     json_init
     json_add_string "status" "success"
-    
+
     # WxPusher 推送配置
-    json_add_int "wxpusher_enabled" "$WXPUSHER_ENABLED"
+    json_add_int "wxpusher_enabled" "$s_enabled"
     json_add_string "wx_app_token" "$WX_APP_TOKEN"
     json_add_string "wx_my_uid" "$WX_MY_UID"
     json_add_string "wxpusher_api_url" "$WXPUSHER_API_URL"
-    
+
     # 网络检测配置
     json_add_string "ping_target" "${PING_TARGETS:-$PING_TARGET}"
-    
+
     # 自动切换配置
-    json_add_int "auto_switch_max_retries" "$AUTO_SWITCH_MAX_RETRIES"
-    json_add_int "retry_wifi_interval" "$RETRY_WIFI_INTERVAL"
-    json_add_int "restart_threshold" "$RESTART_THRESHOLD"
-    
+    json_add_int "auto_switch_max_retries" "$s_max"
+    json_add_int "retry_wifi_interval" "$s_interval"
+    json_add_int "restart_threshold" "$s_threshold"
+
     # 系统配置
     json_add_int "show_wxpusher" "${SHOW_WXPUSHER:-0}"
-    
+
     json_dump
 }
 
 # 保存系统配置
 save_settings() {
     json_load "$1"
-    
+
     # 读取所有配置值
     local wxpusher_enabled wx_app_token wx_my_uid wxpusher_api_url
     local ping_target auto_switch_max_retries
     local retry_wifi_interval restart_threshold
-    
+
     json_get_var wxpusher_enabled wxpusher_enabled
     json_get_var wx_app_token wx_app_token
     json_get_var wx_my_uid wx_my_uid
@@ -1498,23 +1758,36 @@ save_settings() {
     json_get_var auto_switch_max_retries auto_switch_max_retries
     json_get_var retry_wifi_interval retry_wifi_interval
     json_get_var restart_threshold restart_threshold
-    
-    # 整数值消毒（仅保留数字）
+
+    # 整数值消毒（仅保留数字，并按功能下限收紧）
     local safe_wxpusher_enabled=$(echo "${wxpusher_enabled:-0}" | tr -cd '0-9')
     local safe_max_retries=$(echo "${auto_switch_max_retries:-25}" | tr -cd '0-9')
     local safe_retry_interval=$(echo "${retry_wifi_interval:-688}" | tr -cd '0-9')
     local safe_restart_threshold=$(echo "${restart_threshold:-10}" | tr -cd '0-9')
-    [ -z "$safe_wxpusher_enabled" ] && safe_wxpusher_enabled=0
+    [ "$safe_wxpusher_enabled" = "1" ] || safe_wxpusher_enabled=0
     [ -z "$safe_max_retries" ] && safe_max_retries=25
     [ -z "$safe_retry_interval" ] && safe_retry_interval=688
     [ -z "$safe_restart_threshold" ] && safe_restart_threshold=10
-    
+    [ "$safe_max_retries" -lt 1 ] && safe_max_retries=1
+    [ "$safe_retry_interval" -lt 60 ] && safe_retry_interval=60
+    [ "$safe_restart_threshold" -lt 1 ] && safe_restart_threshold=10
+
     # 字符串值消毒（转义单引号，防止 shell 注入）
     local safe_app_token=$(printf '%s' "$wx_app_token" | sed "s/'/'\\\\''/g")
     local safe_my_uid=$(printf '%s' "$wx_my_uid" | sed "s/'/'\\\\''/g")
     local safe_api_url=$(printf '%s' "${wxpusher_api_url:-https://wxpusher.zjiecode.com/api/send/message}" | sed "s/'/'\\\\''/g")
-    local safe_ping_target=$(printf '%s' "${ping_target:-223.5.5.5}" | sed "s/'/'\\\\''/g")
-    
+    # PING_TARGETS 按空白拆分后只保留合法主机/字符，并过滤掉 - 开头的参数，防止 ping 参数注入
+    local cleaned_targets="" t
+    for t in ${ping_target:-223.5.5.5}; do
+        case "$t" in -*) continue ;; esac
+        echo "$t" | grep -Eq '^[0-9A-Za-z._:-]+$' || continue
+        # 纯数字（如被 -c 100 拆出来的 100）不是合法主机，直接丢弃
+        case "$t" in *[!0-9]*) ;; *) continue ;; esac
+        cleaned_targets="${cleaned_targets:+$cleaned_targets }$t"
+    done
+    [ -z "$cleaned_targets" ] && cleaned_targets="223.5.5.5 119.29.29.29"
+    local safe_ping_target=$(printf '%s' "$cleaned_targets" | sed "s/'/'\\\\''/g")
+
     # 写入配置文件（字符串用单引号包裹，防止 source 时 shell 注入）
     {
         cat << 'HEADER'
@@ -1537,17 +1810,20 @@ HEADER
         printf "PING_TARGETS='%s'\n" "$safe_ping_target"
         echo ""
         echo "# === 自动切换配置 ==="
+        echo "# 重试次数上限。auto_switch 各阶段实际等待会再按内置上限封顶："
+        echo "# 等设备名 6 次、等 WiFi 关联 8 次、等网络连通 6 次（每次约 CHECK_WAIT_TIME 秒），"
+        echo "# 避免单热点失败就耗尽整个 cron 周期 / 网页请求超时；这里只用于限制上限，改大不会延长等待。"
         printf "AUTO_SWITCH_MAX_RETRIES=%s\n" "$safe_max_retries"
         printf "RETRY_WIFI_INTERVAL=%s\n" "$safe_retry_interval"
         printf "RESTART_THRESHOLD=%s\n" "$safe_restart_threshold"
         echo ""
     } | atomic_write "$SETTINGS_FILE"
-    
+
     # 重新加载配置
     . "$SETTINGS_FILE"
-    
+
     log_message "系统配置已更新"
-    
+
     json_init
     json_add_string "status" "success"
     json_add_string "message" "配置已保存"
@@ -1557,23 +1833,23 @@ HEADER
 # 开启中继模式
 enable_relay() {
     json_load "$1"
-    
+
     local ssid key encryption band wait_rc
     json_get_var ssid ssid
     json_get_var key key
     json_get_var encryption encryption
     json_get_var band band
-    
+
     # 默认值
     [ -z "$encryption" ] && encryption="psk2"
     [ -z "$band" ] && band="5g"
-    
+
     # 标准化band格式
     case "$band" in
         2g|2G|2.4g|2.4G) band="2g" ;;
         5g|5G) band="5g" ;;
     esac
-    
+
     # 检查是否已有STA接口
     local sta_count=$(ubus call network.wireless status 2>/dev/null | jsonfilter -e '@.*.interfaces[@.config.mode="sta"]' 2>/dev/null | grep -c '"section"')
     if [ "$sta_count" -gt 0 ]; then
@@ -1583,7 +1859,7 @@ enable_relay() {
         json_dump
         return
     fi
-    
+
     # 校验参数
     if [ -z "$ssid" ]; then
         json_init
@@ -1592,7 +1868,12 @@ enable_relay() {
         json_dump
         return
     fi
-    
+
+    if ! validate_ssid "$ssid"; then
+        json_error_response "WiFi名称长度不能超过32字节（中文约10个字）"
+        return
+    fi
+
     if [ "$encryption" != "none" ] && [ "$encryption" != "owe" ]; then
         if ! validate_password "$key"; then
             json_init
@@ -1602,7 +1883,7 @@ enable_relay() {
             return
         fi
     fi
-    
+
     # 动态获取对应频段的设备
     local target_device
     for dev in $(uci show wireless | grep "\.band=" | cut -d. -f2); do
@@ -1612,7 +1893,7 @@ enable_relay() {
             break
         fi
     done
-    
+
     if [ -z "$target_device" ]; then
         json_init
         json_add_string "status" "error"
@@ -1620,10 +1901,10 @@ enable_relay() {
         json_dump
         return
     fi
-    
+
     log_message "开启中继模式: SSID=$ssid 频段=$band 设备=$target_device"
-    
-    # 1. 创建无线STA接口
+
+    # 1. 创建无线STA接口（同射频 AP+STA 必须同信道，中继射频固定 auto）
     uci set wireless.wifinet_sta=wifi-iface
     uci set wireless.wifinet_sta.device="$target_device"
     uci set wireless.wifinet_sta.mode='sta'
@@ -1631,22 +1912,26 @@ enable_relay() {
     uci set wireless.wifinet_sta.ssid="$ssid"
     uci set wireless.wifinet_sta.encryption="$encryption"
     [ -n "$key" ] && uci set wireless.wifinet_sta.key="$key"
-    
-    # 2. 创建网络接口
-    uci set network.wwan=interface
-    uci set network.wwan.proto='dhcp'
-    
-    # 3. 动态获取WAN zone并添加wwan
-    local wan_zone=$(uci show firewall | grep "name='wan'" | head -1 | cut -d. -f2)
-    [ -z "$wan_zone" ] && wan_zone="@zone[1]"
-    uci add_list firewall."$wan_zone".network='wwan'
-    
+    uci set wireless."$target_device".channel='auto'
+
+    # 2. 确保 wwan/wwan6 接口存在（不覆盖已有自定义配置）
+    if ! ensure_wwan_network; then
+        json_error_response "创建网络接口失败"
+        return
+    fi
+
+    # 3. 确保 WAN zone 包含 wwan/wwan6（去重）
+    if ! ensure_wan_zone_networks; then
+        json_error_response "更新防火墙区域失败"
+        return
+    fi
+
     # 4. 提交并应用
     if ! uci commit wireless || ! uci commit network || ! uci commit firewall; then
         json_error_response "中继配置提交失败"
         return
     fi
-    
+
     # 5. 重载无线+网络+防火墙 (fail-open, 见 reload_network_full 注释)
     reload_network_full
     wait_for_sta_connection "$ssid" "wwan"
@@ -1672,7 +1957,7 @@ enable_relay() {
 disable_relay() {
     # 检查是否有STA接口（兼容mode=sta和mode='sta'两种格式）
     local sta_section=$(uci show wireless | grep -E "mode='?sta'?" | head -1 | cut -d. -f2)
-    
+
     if [ -z "$sta_section" ]; then
         json_init
         json_add_string "status" "error"
@@ -1680,35 +1965,38 @@ disable_relay() {
         json_dump
         return
     fi
-    
+
     # 获取对应的network名称
     local sta_network=$(uci get wireless."$sta_section".network 2>/dev/null)
-    
+
     log_message "关闭中继模式: section=$sta_section network=$sta_network"
-    
+
     # 1. 删除无线STA接口
     uci delete wireless."$sta_section"
-    
-    # 2. 删除网络接口
+
+    # 2. 只从 WAN zone 移除 wwan/wwan6；保留 network.wwan/wwan6 接口定义，
+    #    避免 wwan6 的 @wwan 别名悬空（下次 connect/enable_relay 直接复用）
+    local wan_zone=$(uci show firewall | grep "name='wan'" | head -1 | cut -d. -f2)
+    [ -z "$wan_zone" ] && wan_zone="@zone[1]"
     if [ -n "$sta_network" ]; then
-        uci delete network."$sta_network" 2>/dev/null
-        # 3. 动态获取WAN zone并移除
-        local wan_zone=$(uci show firewall | grep "name='wan'" | head -1 | cut -d. -f2)
-        [ -z "$wan_zone" ] && wan_zone="@zone[1]"
+        if [ "$sta_network" != "wwan" ]; then
+            uci delete network."$sta_network" 2>/dev/null
+        fi
         uci del_list firewall."$wan_zone".network="$sta_network" 2>/dev/null
+        uci del_list firewall."$wan_zone".network="${sta_network}6" 2>/dev/null
     fi
-    
+
     # 4. 提交配置
     if ! uci commit wireless || ! uci commit network || ! uci commit firewall; then
         json_error_response "关闭中继配置提交失败"
         return
     fi
-    
+
     # 5. 重载无线+网络+防火墙 (fail-open, 见 reload_network_full 注释)
     reload_network_full
 
     log_message "中继模式已关闭"
-    
+
     json_init
     json_add_string "status" "success"
     json_add_string "message" "中继模式已关闭"

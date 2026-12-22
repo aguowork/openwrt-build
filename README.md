@@ -60,8 +60,8 @@ Fork 本仓库，并在 **Actions** 页面启用工作流。进入 **Settings �
 
 - **IPv6（NAT66）**：创建跟随 `wwan`（5G 中继 STA）的 `wwan6`（DHCPv6 客户端，不请求前缀），在防火墙 wan 区加入 `wwan6` 并开启 `masq6`；公共脚本设置 `dhcp.lan` 的 `dhcpv6=server`、`ra=server`、`ra_default=1`，由 odhcpd 向 LAN 与 2.4G WiFi 设备下发 IPv6 地址与默认路由。适用于上游只下发 ULA 前缀、不支持前缀委派（PD）的网络环境。
 - **DNS**：`dnsmasq` 设置 `noresolv=1`，固定使用 `223.5.5.5` 和 `119.29.29.29`，不再使用上游下发的 DNS。
-- **AX6 无线**：按 `band` 自动识别 ath11k 射频（兜底 `radio0` 为 5G、`radio1` 为 2.4G）；5G 固定 `channel=36`、`htmode=HE80`，作为中继 STA 专用射频并关闭 5G 热点；2.4G 固定 `channel=6`、`htmode=HE40`、`noscan=1`，作为设备接入热点。
-- **AX6000 无线**：按 `band` 自动识别 mt76 射频；2.4G 固定 `channel=6`、`htmode=HE20`、`noscan=0`、SSID `G`，5G 保持自动信道、SSID `G5G`，两者均为 WPA2/WPA3 混合加密；5G 作为中继 STA 连接 `CMCC-Ptbf-5G` 并接入 `wwan`。
+- **AX6 无线**：按 `band` 自动识别 ath11k 射频（兜底 `radio0` 为 5G、`radio1` 为 2.4G）；5G 自动信道、`htmode=HE80`，作为中继 STA 专用射频并关闭 5G 热点；2.4G 固定 `channel=6`、`htmode=HE40`、`noscan=1`，作为设备接入热点。
+- **AX6000 无线**：按 `band` 自动识别 mt76 射频；2.4G 固定 `channel=6`、`htmode=HE40`、`noscan=1`、SSID `G`，5G 自动信道、SSID `G5G`，两者均为 WPA2/WPA3 混合加密；5G 作为中继 STA 连接 `CMCC-Ptbf-5G` 并接入 `wwan`。
 - **AX6/AX6000 推送与流量**：关闭软件/硬件流量卸载（`flow_offloading=0`、`flow_offloading_hw=0`），避免已建立连接绕过 netfilter 导致流量统计与 OAF 过滤漏计；`wechatpush` 设备名分别为 `Redmi-AX6`、`AX6000`，流量异常阈值 `5M`，开启 CPU 负载/温度报警（负载 `2.0`、温度 `70℃`、持续 `120s`、静默 `3600s`）；停用独立的 `wrtbwmon` 守护进程，仅保留 `wechatpush` 按需调用的 `wrtbwmon` 命令，避免抢占 iptables 计数器。
 
 以上设置由首次启动的 `uci-defaults` 写入，每次重新刷机或恢复出厂设置后都会重新应用。

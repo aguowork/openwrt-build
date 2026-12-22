@@ -15,6 +15,9 @@ SCRIPTS="
 CONFIG_FILES="
     /etc/JiaoBen/wxpusher.conf
     /etc/wx/wx_settings.conf
+    /etc/wx/wifi-config.json
+    /etc/wx/wx-wireless.log
+    /etc/wx/password.hash
     /etc/config/wechatpush
 "
 

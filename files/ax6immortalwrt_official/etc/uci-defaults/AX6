@@ -67,11 +67,11 @@ for radio in "$radio_2g" "$radio_5g"; do
     fi
 done
 
-# 5G：固定非 DFS 主信道 36、HE80，专职中继回程，关闭 5G 热点。
+# 5G：专职中继回程（AP 关闭），信道设为自动以跟随上级热点（固定 36 时上游不在 36 会连不上）。
 # 显式启用两个射频，不依赖上游生成配置的默认状态。
 uci set "wireless.$radio_5g.disabled"='0'
 uci set "wireless.$radio_5g.country"='CN'
-uci set "wireless.$radio_5g.channel"='36'
+uci set "wireless.$radio_5g.channel"='auto'
 uci set "wireless.$radio_5g.htmode"='HE80'
 uci set "wireless.default_$radio_5g.disabled"='1'
 uci set "wireless.default_$radio_5g.ssid"='H'
@@ -108,7 +108,7 @@ uci set wechatpush.config.client_usage_max='5M'
 uci -q delete wechatpush.config.cpu_notification
 uci add_list wechatpush.config.cpu_notification='load'
 uci add_list wechatpush.config.cpu_notification='temp'
-uci set wechatpush.config.cpu_load_threshold='2.0'
+uci set wechatpush.config.cpu_load_threshold='2'
 uci set wechatpush.config.temperature_threshold='70'
 uci set wechatpush.config.cpu_threshold_duration='120'
 uci set wechatpush.config.cpu_notification_delay='3600'

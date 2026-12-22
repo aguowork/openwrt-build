@@ -35,6 +35,23 @@ get_device_name() {
 log_message() {
     local log_entry="$(date "+%Y-%m-%d %H:%M:%S") - $1"
     echo "$log_entry" >> "$LOG_FILE"
+    chmod 600 "$LOG_FILE" 2>/dev/null
+}
+
+# 从 JSON 字符串取字段（jq 优先；jq 缺失或解析失败时用 sed 兜底）
+# 兜底只支持不含转义引号的简单值；装了 jq 才能正确处理含 " 或 \ 的密码
+json_get_field() {
+    local json="$1"
+    local key="$2"
+    if command -v jq >/dev/null 2>&1; then
+        local v
+        v=$(printf '%s' "$json" | jq -r --arg k "$key" '.[$k] // empty' 2>/dev/null)
+        if [ $? -eq 0 ]; then
+            printf '%s' "$v"
+            return 0
+        fi
+    fi
+    printf '%s' "$json" | sed -n 's/.*"'"$key"'"[[:space:]]*:[[:space:]]*"\([^"\\]*\)".*/\1/p' | head -1
 }
 
 echo "Content-Type: application/json"
@@ -81,11 +98,12 @@ http_download() {
     local out="$2"
     rm -f "$out"
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --connect-timeout 15 --max-time 180 -o "$out" "$url" 2>/dev/null
+        # uhttpd 的 CGI 超时是 60s，这里留出余量，超时后返回明确错误而不是被直接掐断
+        curl -fsSL --connect-timeout 10 --max-time 50 -o "$out" "$url" 2>/dev/null
     elif command -v wget >/dev/null 2>&1; then
-        wget -q -T 30 -O "$out" "$url" 2>/dev/null
+        wget -q -T 20 -O "$out" "$url" 2>/dev/null
     elif command -v uclient-fetch >/dev/null 2>&1; then
-        uclient-fetch -q -T 30 -O "$out" "$url" 2>/dev/null
+        uclient-fetch -q -T 20 -O "$out" "$url" 2>/dev/null
     else
         return 127
     fi || { rm -f "$out"; return 1; }
@@ -141,7 +159,7 @@ case "$ACTION" in
     create)
         # 创建密码（存储到独立文件，不污染系统 shadow）
         read -r POST_DATA
-        PASSWORD=$(echo "$POST_DATA" | sed 's/.*"password":"\([^"]*\)".*/\1/')
+        PASSWORD=$(json_get_field "$POST_DATA" "password")
         
         if [ -f "$PASSWORD_FILE" ] && [ -s "$PASSWORD_FILE" ]; then
             echo '{"status":"error","message":"密码已存在"}'
@@ -162,7 +180,7 @@ case "$ACTION" in
         echo "$ENCRYPTED" > "$PASSWORD_FILE"
         chmod 600 "$PASSWORD_FILE"
         DEVICE=$(get_device_name "$REMOTE_ADDR")
-        log_message "密码首次创建成功 (IP: $REMOTE_ADDR, 设备: $DEVICE, 密码: $PASSWORD)"
+        log_message "密码首次创建成功 (IP: $REMOTE_ADDR, 设备: $DEVICE)"
         echo '{"status":"success","message":"密码创建成功"}'
         ;;
     verify)
@@ -183,7 +201,7 @@ case "$ACTION" in
         fi
         
         read -r POST_DATA
-        PASSWORD=$(echo "$POST_DATA" | sed 's/.*"password":"\([^"]*\)".*/\1/')
+        PASSWORD=$(json_get_field "$POST_DATA" "password")
         
         # 从独立文件读取密码哈希
         if [ ! -f "$PASSWORD_FILE" ] || [ ! -s "$PASSWORD_FILE" ]; then
@@ -199,8 +217,9 @@ case "$ACTION" in
             # 生成 Token（含时间戳）
             TOKEN=$(cat /proc/sys/kernel/random/uuid | tr -d '-')
             echo "$TOKEN $(date +%s)" > /tmp/wx_auth_token
+            chmod 600 /tmp/wx_auth_token 2>/dev/null
             DEVICE=$(get_device_name "$REMOTE_ADDR")
-            log_message "用户登录成功 (IP: $REMOTE_ADDR, 设备: $DEVICE, 密码: $PASSWORD)"
+            log_message "用户登录成功 (IP: $REMOTE_ADDR, 设备: $DEVICE)"
             echo "{\"status\":\"success\",\"message\":\"验证成功\",\"token\":\"$TOKEN\"}"
         else
             NOW=$(date +%s)
@@ -210,8 +229,9 @@ case "$ACTION" in
                 COUNT=$((OLD_COUNT + 1))
             fi
             echo "$NOW $COUNT" > "$FAIL_FILE"
+            chmod 600 "$FAIL_FILE" 2>/dev/null
             DEVICE=$(get_device_name "$REMOTE_ADDR")
-            log_message "登录验证失败 (IP: $REMOTE_ADDR, 设备: $DEVICE, 尝试密码: $PASSWORD, 第${COUNT}次)"
+            log_message "登录验证失败 (IP: $REMOTE_ADDR, 设备: $DEVICE, 第${COUNT}次)"
             
             if [ "$COUNT" -ge "$MAX_FAIL" ]; then
                 echo "{\"status\":\"locked\",\"message\":\"错误次数过多，请1小时后重试\",\"remaining_time\":$LOCK_TIME}"
@@ -224,8 +244,8 @@ case "$ACTION" in
     change)
         # 修改密码
         read -r POST_DATA
-        OLD_PASSWORD=$(echo "$POST_DATA" | sed 's/.*"oldPassword":"\([^"]*\)".*/\1/')
-        NEW_PASSWORD=$(echo "$POST_DATA" | sed 's/.*"newPassword":"\([^"]*\)".*/\1/')
+        OLD_PASSWORD=$(json_get_field "$POST_DATA" "oldPassword")
+        NEW_PASSWORD=$(json_get_field "$POST_DATA" "newPassword")
         
         # 验证旧密码（从独立文件读取）
         if [ ! -f "$PASSWORD_FILE" ] || [ ! -s "$PASSWORD_FILE" ]; then
@@ -237,7 +257,7 @@ case "$ACTION" in
         TEST=$(echo "$OLD_PASSWORD" | openssl passwd -1 -stdin -salt "${STORED#\$1\$}")
         if [ "$TEST" != "$STORED" ]; then
             DEVICE=$(get_device_name "$REMOTE_ADDR")
-            log_message "修改密码失败：原密码验证错误 (IP: $REMOTE_ADDR, 设备: $DEVICE, 尝试密码: $OLD_PASSWORD)"
+            log_message "修改密码失败：原密码验证错误 (IP: $REMOTE_ADDR, 设备: $DEVICE)"
             echo '{"status":"error","message":"当前密码错误"}'
             exit 0
         fi
@@ -254,7 +274,7 @@ case "$ACTION" in
         echo "$NEW_ENCRYPTED" > "$PASSWORD_FILE"
         chmod 600 "$PASSWORD_FILE"
         DEVICE=$(get_device_name "$REMOTE_ADDR")
-        log_message "密码修改成功 (IP: $REMOTE_ADDR, 设备: $DEVICE, 旧密码: $OLD_PASSWORD, 新密码: $NEW_PASSWORD)"
+        log_message "密码修改成功 (IP: $REMOTE_ADDR, 设备: $DEVICE)"
         # 清除登录 token 文件（强制所有客户端重新登录）
         rm -f /tmp/wx_auth_token 2>/dev/null
         echo '{"status":"success","message":"密码修改成功，请重新登录"}'
@@ -263,7 +283,7 @@ case "$ACTION" in
         check_auth
         log_message "用户手动重启系统"
         echo '{"status":"success","message":"系统即将重启"}'
-        ( sleep 2 && reboot ) &
+        ( sleep 2 && reboot ) >/dev/null 2>&1 </dev/null &
         ;;
     checkUpdate)
         # 检查更新（只检查版本，不执行更新）
@@ -348,8 +368,51 @@ case "$ACTION" in
         log_message "系统更新开始: $CURRENT_VERSION → $LATEST_VERSION"
         echo "{\"status\":\"success\",\"current_version\":\"$CURRENT_VERSION\",\"latest_version\":\"$LATEST_VERSION\",\"message\":\"更新成功\"}"
 
+        # 本地这些文件做过 25.12 适配修复，install.sh 会直接覆盖；
+        # 覆盖前先备份，安装后（无论成功失败）再还原（脚本逻辑升级需手动对比上游后再合入）
+        BACKUP_DIR="$CONFIG_DIR/.ota-backup"
+        mkdir -p "$BACKUP_DIR"
+        RESTORE_FILES="/usr/libexec/rpcd/wx-wireless /www/cgi-bin/wx-auth.sh /usr/share/rpcd/acl.d/wx-wireless.json /etc/wx/uninstall.sh"
+        for f in $RESTORE_FILES; do
+            [ -f "$f" ] && cp -p "$f" "$BACKUP_DIR/$(basename "$f")"
+        done
+
         # 异步执行安装脚本（延迟1秒确保响应已发送）
-        ( sleep 1 && sh "$INSTALL_SH" >/dev/null 2>&1 && rm -rf "$TEMP_DIR" ) &
+        # install.sh 会重启 uhttpd，普通后台子进程会被一起带走，导致后续还原脚本没机会执行；
+        # 这里写成独立收尾脚本并用 setsid 脱离会话（无 setsid 时退回普通后台）。
+        POST_SCRIPT="/tmp/wx_update_post.sh"
+        cat > "$POST_SCRIPT" <<EOF
+#!/bin/sh
+sleep 1
+if sh "$INSTALL_SH" >/dev/null 2>&1; then
+    update_ok=1
+else
+    update_ok=0
+fi
+for f in $RESTORE_FILES; do
+    b="$BACKUP_DIR/\$(basename "\$f")"
+    [ -f "\$b" ] && cp -p "\$b" "\$f"
+done
+chmod +x /usr/libexec/rpcd/wx-wireless /www/cgi-bin/wx-auth.sh /etc/wx/uninstall.sh 2>/dev/null
+if [ "\$update_ok" = "1" ]; then
+    if [ ! -s "$VER_FILE" ]; then
+        printf '%s' "$CURRENT_VERSION" > "$VER_FILE"
+    fi
+    echo "\$(date '+%Y-%m-%d %H:%M:%S') - 系统更新完成，本地脚本已还原" >> "$LOG_FILE"
+else
+    echo "\$(date '+%Y-%m-%d %H:%M:%S') - 系统更新失败：install.sh 执行出错，已还原本地脚本" >> "$LOG_FILE"
+fi
+rm -rf "$BACKUP_DIR" "$TEMP_DIR"
+/etc/init.d/rpcd restart >/dev/null 2>&1
+/etc/init.d/uhttpd restart >/dev/null 2>&1
+rm -f "$POST_SCRIPT"
+EOF
+        chmod +x "$POST_SCRIPT" 2>/dev/null
+        if command -v setsid >/dev/null 2>&1; then
+            setsid sh "$POST_SCRIPT" >/dev/null 2>&1 </dev/null &
+        else
+            sh "$POST_SCRIPT" >/dev/null 2>&1 </dev/null &
+        fi
         ;;
     ubus)
         check_auth
@@ -402,6 +465,20 @@ case "$ACTION" in
         
         # 直接调用 rpcd 脚本，避免 ubus 超时问题
         RPCD_SCRIPT="/usr/libexec/rpcd/wx-wireless"
+
+        # auto_switch 最坏耗时可超过 uhttpd 的 60s CGI 超时，且前端触发后本来就不等结果、
+        # 靠轮询状态判断，所以这里后台执行并立即返回（锁仍由脚本自身的 flock 保证单实例）
+        if [ "$METHOD" = "auto_switch" ]; then
+            log_message "用户手动触发自动切换"
+            if command -v setsid >/dev/null 2>&1; then
+                setsid "$RPCD_SCRIPT" call auto_switch '{}' >/tmp/wx_auto_switch_result.json 2>&1 </dev/null &
+            else
+                ( "$RPCD_SCRIPT" call auto_switch '{}' >/tmp/wx_auto_switch_result.json 2>&1 ) >/dev/null 2>&1 </dev/null &
+            fi
+            echo '{"status":"success","message":"自动切换已开始"}'
+            exit 0
+        fi
+
         if [ "$REQUEST_METHOD" = "POST" ]; then
             read -r POST_DATA
             RESULT=$("$RPCD_SCRIPT" call "$METHOD" "$POST_DATA" 2>&1)

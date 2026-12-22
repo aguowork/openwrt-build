@@ -66,12 +66,15 @@ for radio in "$radio_2g" "$radio_5g"; do
     fi
 done
 
-# 2.4G：信道 6、HE20、noscan=0，WPA2/WPA3 混合加密及热点设置。
+# 2.4G：信道 6、HE40、noscan=1，WPA2/WPA3 混合加密及热点设置。
+# 40MHz 相比 20MHz 吞吐更高，避免 2.4G 局域网传输受限；
+# 实测自动信道或开启 OBSS 扫描时邻居 BSS 密集会回退 20MHz，固定信道 6 并关闭扫描以保持 40MHz。
+# 中继切到 2.4G 时 auto_switch 会自动把信道改回 auto。
 uci set "wireless.$radio_2g.disabled"='0'
 uci set "wireless.$radio_2g.country"='CN'
 uci set "wireless.$radio_2g.channel"='6'
-uci set "wireless.$radio_2g.htmode"='HE20'
-uci set "wireless.$radio_2g.noscan"='0'
+uci set "wireless.$radio_2g.htmode"='HE40'
+uci set "wireless.$radio_2g.noscan"='1'
 uci set "wireless.default_$radio_2g.disabled"='0'
 uci set "wireless.default_$radio_2g.ssid"='G'
 uci set "wireless.default_$radio_2g.encryption"='sae-mixed'
@@ -107,7 +110,7 @@ uci set wechatpush.config.client_usage_max='5M'
 uci -q delete wechatpush.config.cpu_notification
 uci add_list wechatpush.config.cpu_notification='load'
 uci add_list wechatpush.config.cpu_notification='temp'
-uci set wechatpush.config.cpu_load_threshold='2.0'
+uci set wechatpush.config.cpu_load_threshold='2'
 uci set wechatpush.config.temperature_threshold='70'
 uci set wechatpush.config.cpu_threshold_duration='120'
 uci set wechatpush.config.cpu_notification_delay='3600'

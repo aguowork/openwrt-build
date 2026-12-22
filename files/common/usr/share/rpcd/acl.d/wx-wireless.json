@@ -8,7 +8,10 @@
                     "get_wireless_settings",
                     "get_known_networks",
                     "get_log",
-                    "get_retry_status"
+                    "get_retry_status",
+                    "scan_wifi",
+                    "get_cached_scan",
+                    "get_settings"
                 ]
             }
         },
@@ -22,7 +25,11 @@
                     "save_order",
                     "auto_switch",
                     "clear_log",
-                    "reset_retry_count"
+                    "reset_retry_count",
+                    "save_settings",
+                    "test_push",
+                    "enable_relay",
+                    "disable_relay"
                 ]
             }
         }

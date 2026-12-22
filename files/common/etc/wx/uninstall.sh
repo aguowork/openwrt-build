@@ -8,7 +8,7 @@ fi
 
 # uninstall.sh - WiFi Manager 一键卸载脚本
 # 此脚本将完全移除 WiFi Manager 相关文件和配置
-# 
+#
 # 使用方法：
 #   完全卸载: sh uninstall.sh
 
@@ -38,14 +38,15 @@ confirm_uninstall() {
     echo "  • RPCD 脚本 (/usr/libexec/rpcd/wx-wireless)"
     echo "  • ACL 配置 (/usr/share/rpcd/acl.d/wx-wireless.json)"
     echo "  • 配置文件 (/etc/wx/)"
+    echo "  • 定时任务 (crontab 中的自动切换任务)"
     echo ""
-    
+
     # 检查是否存在相关文件
     files_exist=false
     if [ -d "/www/wx" ] || [ -f "/www/cgi-bin/wx-auth.sh" ] || [ -f "/usr/libexec/rpcd/wx-wireless" ] || [ -f "/usr/share/rpcd/acl.d/wx-wireless.json" ] || [ -d "/etc/wx" ]; then
         files_exist=true
     fi
-    
+
     if [ "$files_exist" = false ]; then
         log_warn "未检测到 WiFi Manager 相关文件，可能已经卸载或从未安装。"
         echo ""
@@ -70,14 +71,14 @@ confirm_uninstall() {
 # 停止相关服务
 stop_services() {
     log_info "停止相关服务..."
-    
+
     # 直接尝试停止服务，不检查状态（避免服务未启动时的错误信息）
     if /etc/init.d/rpcd stop 2>/dev/null; then
         log_info "  ✓ rpcd 已停止"
     else
         log_info "  rpcd 未运行或停止失败"
     fi
-    
+
     if /etc/init.d/uhttpd stop 2>/dev/null; then
         log_info "  ✓ uhttpd 已停止"
     else
@@ -143,13 +144,13 @@ remove_config() {
 # 重启服务
 restart_services() {
     log_info "重启服务..."
-    
+
     if /etc/init.d/rpcd restart 2>/dev/null; then
         log_info "  ✓ rpcd 已重启"
     else
         log_warn "  rpcd 重启失败"
     fi
-    
+
     if /etc/init.d/uhttpd restart 2>/dev/null; then
         log_info "  ✓ uhttpd 已重启"
     else
@@ -160,15 +161,33 @@ restart_services() {
 # 清理残留文件
 cleanup_residual() {
     log_info "清理残留文件..."
-    
+
     # 清理特定的临时文件
     rm -f /tmp/wx_auth_token 2>/dev/null
     rm -f /tmp/wx_fail_count 2>/dev/null
     rm -rf /tmp/gitee_update 2>/dev/null
     rm -rf /tmp/wx-install 2>/dev/null
-    
+    rm -f /tmp/wx_update.tar.gz 2>/dev/null
+    rm -f /tmp/wx_gitee_tags.json 2>/dev/null
+    rm -f /tmp/wx_auto_switch.lock /tmp/wx_auto_switch.lock.* 2>/dev/null
+    rm -rf /tmp/wx_auto_switch.lock.d 2>/dev/null
+    rm -f /tmp/wx_auto_switch_result.json 2>/dev/null
+    rm -f /tmp/wx_update_post.sh 2>/dev/null
+    rm -f /tmp/wifi_scan_2g.json /tmp/wifi_scan_5g.json 2>/dev/null
+    rm -f /tmp/wx_active_sta.* 2>/dev/null
+
+    # 移除定时自动切换任务（否则卸载后 cron 仍在调用已删除的脚本）
+    if crontab -l 2>/dev/null | grep -q "wx-wireless"; then
+        crontab -l 2>/dev/null | grep -v "wx-wireless" | crontab -
+        /etc/init.d/cron reload 2>/dev/null
+        log_info "  ✓ 已移除定时自动切换任务"
+    fi
+
+    # AdGuardHome 的 LuCI 页面误把 2>nul 当成重定向，会在 /www 下生成一个 nul 文件
+    [ -f /www/nul ] && rm -f /www/nul 2>/dev/null
+
     # 注意：日志文件 /etc/wx/wx-wireless.log 会在删除 /etc/wx/ 目录时一并删除
-    
+
     log_info "  ✓ 残留文件清理完成"
 }
 
@@ -176,15 +195,15 @@ cleanup_residual() {
 main() {
     # 确认卸载
     confirm_uninstall
-    
+
     echo ""
     log_info "开始卸载 WiFi Manager..."
     echo ""
-    
+
     # 停止服务
     stop_services
     echo ""
-    
+
     # 删除各个组件
     remove_frontend
     remove_cgi_scripts
@@ -192,15 +211,15 @@ main() {
     remove_acl_config
     remove_config
     echo ""
-    
+
     # 清理残留文件
     cleanup_residual
     echo ""
-    
+
     # 重启服务
     restart_services
     echo ""
-    
+
     echo "═══════════════════════════════════════"
     log_info "WiFi Manager 卸载完成！"
     echo "═══════════════════════════════════════"
