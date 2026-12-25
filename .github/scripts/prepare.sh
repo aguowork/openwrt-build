@@ -24,7 +24,7 @@ done
 source "$RECIPE_ROOT/profiles/$DEVICE.conf"
 : "${SOURCE_URL:?}" "${SOURCE_BRANCH:?}" "${DEVICE_CONFIG:?}" "${FILES_PROFILE:?}"
 [[ $FILES_PROFILE =~ ^[a-z0-9_]+$ ]] || { echo '无效的固件文件配置目录：FILES_PROFILE' >&2; exit 1; }
-secret_names=(DDNSTO_TOKEN WXPUSHER_TOKEN WXPUSHER_UIDS WECHATPUSH_SC3KEY WECHATPUSH_SC3UID)
+secret_names=(DDNSTO_TOKEN WXPUSHER_TOKEN WXPUSHER_UIDS WECHATPUSH_SC3KEY WECHATPUSH_SC3UID OPENLAB_TOKEN)
 for name in "${secret_names[@]}"; do
     [[ -n ${!name:-} ]] || { echo "缺少 GitHub Secret：$name" >&2; exit 1; }
 done
@@ -33,6 +33,9 @@ done
 for name in "${secret_names[@]}"; do
     export -n "$name"
 done
+# OpenAirLab 为私有仓库：仅重写该仓库的 HTTPS 地址，让 feeds.sh 克隆时带上只读 PAT。
+git config --global url."https://x-access-token:${OPENLAB_TOKEN}@github.com/aguowork/openairlab.git".insteadOf \
+    'https://github.com/aguowork/openairlab.git'
 export SOURCE_URL SOURCE_BRANCH DEVICE
 cd "$RECIPE_ROOT"
 mkdir -p .work

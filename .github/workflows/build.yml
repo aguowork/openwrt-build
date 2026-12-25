@@ -82,6 +82,7 @@ jobs:
           WXPUSHER_UIDS: ${{ secrets.WXPUSHER_UIDS }}
           WECHATPUSH_SC3KEY: ${{ secrets.WECHATPUSH_SC3KEY }}
           WECHATPUSH_SC3UID: ${{ secrets.WECHATPUSH_SC3UID }}
+          OPENLAB_TOKEN: ${{ secrets.OPENLAB_TOKEN }}
         run: bash .github/scripts/prepare.sh
 
       - name: 恢复编译缓存

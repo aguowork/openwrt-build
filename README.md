@@ -19,7 +19,7 @@ AX6 目标选择 `redmi_ax6`（OpenWrt expand 布局，原厂 U-Boot 下用 ubif
 
 ### 1. 准备仓库与凭据
 
-Fork 本仓库，并在 **Actions** 页面启用工作流。进入 **Settings → Secrets and variables → Actions → New repository secret**，添加以下五项 Secrets：
+Fork 本仓库，并在 **Actions** 页面启用工作流。进入 **Settings → Secrets and variables → Actions → New repository secret**，添加以下六项 Secrets：
 
 | Secret | 内容 |
 | --- | --- |
@@ -28,8 +28,9 @@ Fork 本仓库，并在 **Actions** 页面启用工作流。进入 **Settings �
 | `WXPUSHER_UIDS` | 单个 WxPusher 用户 UID，以 `UID_` 开头 |
 | `WECHATPUSH_SC3KEY` | 微信推送的 sc3key |
 | `WECHATPUSH_SC3UID` | 微信推送的 sc3uid |
+| `OPENLAB_TOKEN` | OpenAirLab 私有仓库（`aguowork/openairlab`）的只读 Fine-grained PAT：Repository access 只选 `aguowork/openairlab`，Repository permissions → `Contents: Read-only`；`prepare.sh` 用它经 HTTPS 拉取该仓库 |
 
-**五项 Secrets 在所有构建组合中均为必填。** 凭据会写入生成的固件；通过公开 Releases 分发前，请确认这些凭据适合随固件一起提供。
+**六项 Secrets 在所有构建组合中均为必填。** 凭据会写入生成的固件；通过公开 Releases 分发前，请确认这些凭据适合随固件一起提供。
 
 ### 2. 运行工作流
 
@@ -97,13 +98,19 @@ Fork 本仓库，并在 **Actions** 页面启用工作流。进入 **Settings �
 
 关闭时禁用对应插件和专用后端，共享依赖继续由上游和其他插件决定。
 
+### OpenAirLab 开放无线实验工具（mtk-zerokey + luci-app-zerokey）
+
+[OpenAirLab](https://github.com/aguowork/openairlab) 独立仓库维护，包含两个软件包：`mtk-zerokey`（`zkctl` 命令行、MediaTek `mt_wifi` 零密钥关联/握手 PoC、中继、被动监听、抓包、主动测试、伪造热点门户）与 `luci-app-zerokey`（LuCI 页面“网络 → OpenAirLab”与 rpcd 后端）。
+
+本仓库通过 [feeds/custom.conf](feeds/custom.conf) 引用它（`always|https://github.com/aguowork/openairlab.git|HEAD|mtk-zerokey luci-app-zerokey`），[configs/common.config](configs/common.config) 选中 `CONFIG_PACKAGE_mtk-zerokey=y` 与 `CONFIG_PACKAGE_luci-app-zerokey=y`；ax6000 与 ax6 两条固件都会带上命令行和页面。该仓库为私有仓库，`prepare.sh` 用 `OPENLAB_TOKEN` 里的只读 PAT 经 HTTPS 拉取（把该仓库的克隆地址重写为带 token 的形式，仅针对 `openairlab.git`）供 `feeds.sh` 克隆，未设置该 Secret 时准备阶段直接报错退出。功能说明、命令清单、页面布局与已知限制见独立仓库 README。
+
 ## 定制边界
 
 配置以**设备选择 + 公共插件 + 可选功能**合并，其余沿用上游 Kconfig 默认值，再由 `make defconfig` 解析依赖。本仓库维护三类叠加：
 
 - 指定插件及其运行依赖；替换同名包的范围由 [feeds/custom.conf](feeds/custom.conf) 声明。
 - `files/` 中的脚本、UCI 配置和网页；现有无线、中继、防火墙及定时任务等行为继续生效。
-- 统一 LAN 地址、root 默认密码和五项必填凭据；密码与凭据写入固件覆盖文件。
+- 统一 LAN 地址、root 默认密码和六项必填凭据；密码与凭据写入固件覆盖文件。
 
 框架对源码的改动限定在清单声明的插件包替换，以及生成 feed 索引前执行的三项已知打包兼容修正：
 
@@ -129,6 +136,7 @@ Fork 本仓库，并在 **Actions** 页面启用工作流。进入 **Settings �
 | [configs/features/](configs/features/) | Passwall、daed 可选配置 |
 | [configs/root-password.txt](configs/root-password.txt) | 固件默认 root 密码 |
 | [feeds/custom.conf](feeds/custom.conf) | 指定插件来源、分支和包替换范围 |
+| OpenAirLab（私有仓库 `aguowork/openairlab`） | 独立维护的无线实验工具：`mtk-zerokey`（命令行/PoC）与 `luci-app-zerokey`（LuCI 页面），由 `feeds/custom.conf` 引用 |
 | [files/common/](files/common/) | 所有目标共用的文件 |
 | [files/ax6immortalwrt_official/](files/ax6immortalwrt_official/) | AX6 文件覆盖 |
 | [files/ax6000immortalwrt_official/](files/ax6000immortalwrt_official/) | AX6000 文件覆盖 |
