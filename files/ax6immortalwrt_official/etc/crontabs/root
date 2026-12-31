@@ -1,0 +1,1 @@
+#cz*/10 * * * * /sbin/firstboot -y && /sbin/reboot

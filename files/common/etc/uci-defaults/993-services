@@ -1,0 +1,5 @@
+#!/bin/sh
+
+/etc/init.d/custom_task enable
+[ ! -x /etc/init.d/smp_affinity ] || /etc/init.d/smp_affinity enable
+exit 0
