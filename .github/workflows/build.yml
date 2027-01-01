@@ -20,11 +20,6 @@ on:
         description: 编入大鹅 Dashboard（含 dae）
         type: boolean
         default: false
-      wx_ref:
-        description: 简路由 wx-wireless 版本（commit SHA / tag / branch，留空用 configs/wx-package.env）
-        type: string
-        required: false
-        default: ''
 
 permissions:
   contents: read
@@ -76,6 +71,11 @@ jobs:
           sudo apt-get clean
           df -h .
 
+      - name: 准备 Node 22（供自定义 feed 包源构建钩子使用）
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
       - name: 准备源码、插件与配置
         id: prepare
         env:
@@ -88,7 +88,6 @@ jobs:
           WECHATPUSH_SC3KEY: ${{ secrets.WECHATPUSH_SC3KEY }}
           WECHATPUSH_SC3UID: ${{ secrets.WECHATPUSH_SC3UID }}
           OPENLAB_TOKEN: ${{ secrets.OPENLAB_TOKEN }}
-          WX_REF: ${{ inputs.wx_ref }}
           WX_PRESET_AX6000: ${{ secrets.WX_PRESET_AX6000 }}
           WX_PRESET_AX6: ${{ secrets.WX_PRESET_AX6 }}
         run: bash .github/scripts/prepare.sh

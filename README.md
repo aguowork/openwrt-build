@@ -38,12 +38,12 @@ Fork 本仓库，并在 **Actions** 页面启用工作流。进入 **Settings �
 [{"ssid":"上级WiFi名","password":"上级WiFi密码","encryption":"psk2","band":"5g"},{"ssid":"备用热点","password":"备用密码","encryption":"psk2","band":"2g"}]
 ```
 
-以上凭据写入生成的固件（通过公开 Releases 分发前，请确认这些凭据适合随固件一起提供）。简路由主仓 `aguowork/VUE-OpenWrt-Wireless` 为公开仓库，直接匿名 HTTPS 拉取，无需配置 `WX_REPO_TOKEN`（仅当你把简路由 fork 改成私有仓库时才可选配该 Secret）。
+以上凭据写入生成的固件（通过公开 Releases 分发前，请确认这些凭据适合随固件一起提供）。简路由主仓 `aguowork/VUE-OpenWrt-Wireless` 为公开仓库，由 `feeds/custom.conf` 匿名 HTTPS 直接拉取，无需额外配置任何 Secret。
 
 ### 2. 运行工作流
 
 1. 打开 **Actions → 构建并发布 OpenWrt → Run workflow**。
-2. 选择构建目标，按需勾选 Passwall 和大鹅 Dashboard（daed）；两项默认关闭。简路由默认使用 [configs/wx-package.env](configs/wx-package.env) 中的 `WX_REF`，也可在 `wx_ref` 输入框临时指定 commit SHA / tag / branch。
+2. 选择构建目标，按需勾选 Passwall 和大鹅 Dashboard（daed）；两项默认关闭。简路由每次构建自动拉取主仓 `main` 分支最新代码，无需额外输入。
 3. 运行后等待编译、镜像检查及发布完成。
 4. 在 **Releases** 下载对应构建的固件及附件。
 
@@ -74,7 +74,7 @@ Fork 本仓库，并在 **Actions** 页面启用工作流。进入 **Settings �
 - **简路由无线中继预置**：由 `prepare.sh` 调用 `wx_preset.py` 根据当前目标的 `WX_PRESET_AX6000` / `WX_PRESET_AX6` Secret 生成首启 `98-wx-relay-preset` 脚本，直接写标准 UCI——把全部预置热点按顺序写入 `/etc/config/wxwireless` 热点库（`wxnet1..N`，含 `ssid/password/encryption/band/priority`），并在 `wireless.wx_relay` 写入首选 STA 段挂接 `wwan` 与 `network.wan.auto='0'`。`bootstrap.sh` 在首次启动简路由服务时幂等补齐 `wwan/wwan6`、`metric=20`、防火墙成员和信道 `auto`；仓库源码中不保存上级热点密码，也不再使用 `wifi-config.json` 或旧 cron 自动切换脚本。
 - **AX6/AX6000 推送与流量**：关闭软件/硬件流量卸载（`flow_offloading=0`、`flow_offloading_hw=0`），避免已建立连接绕过 netfilter 导致流量统计与 OAF 过滤漏计；`wechatpush` 设备名分别为 `Redmi-AX6`、`AX6000`，流量异常阈值 `5M`，开启 CPU 负载/温度报警（负载 `2.0`、温度 `70℃`、持续 `120s`、静默 `3600s`）；停用独立的 `wrtbwmon` 守护进程，仅保留 `wechatpush` 按需调用的 `wrtbwmon` 命令，避免抢占 iptables 计数器。
 
-以上设置由首次启动的 `uci-defaults` 写入，每次重新刷机或恢复出厂设置后都会重新应用。
+以上设置由首次启动的 `uci-defaults` 写入，每次重新刷机或恢复出厂设置后都会重新应用。简路由预置默认优先走无线中继（`wan.auto=0`）；若设备刷机后处在搜不到任何预置热点的环境，打开 `http://192.168.169.1/wx/` 手动选择「自动获取 IP（DHCP）」即可切回有线联网。
 
 ### 公共插件
 
@@ -91,7 +91,7 @@ Fork 本仓库，并在 **Actions** 页面启用工作流。进入 **Settings �
 | 网络唤醒 | `luci-app-wol` | 上游 feeds |
 | UPnP | `luci-app-upnp` | 上游 feeds |
 | 网页终端 | `luci-app-ttyd` | 上游 feeds |
-| 简路由 WiFi Manager（独立 `/wx/` 界面，非 LuCI） | `wx-wireless` | [VUE-OpenWrt-Wireless](https://github.com/aguowork/VUE-OpenWrt-Wireless)，由 CI 构建组装为本地包 `package/wx-wireless` |
+| 简路由 WiFi Manager（独立 `/wx/` 界面，非 LuCI） | `wx-wireless` | [VUE-OpenWrt-Wireless](https://github.com/aguowork/VUE-OpenWrt-Wireless)，由 `feeds/custom.conf` 引用并经构建钩子组装进 custom feed |
 
 界面使用上游默认的 Bootstrap 主题（`luci-theme-bootstrap`，由 `luci` 自动选中），不安装第三方主题。
 
@@ -116,20 +116,24 @@ Fork 本仓库，并在 **Actions** 页面启用工作流。进入 **Settings �
 
 ### 简路由 WiFi Manager（`wx-wireless` 软件包）
 
-旧版 v3 文件覆盖（`files/common/www/wx`、CGI 代理、`/usr/libexec/rpcd/wx-wireless` 大 shell 脚本、`wifi-config.json`、`wx-permissions.sh`、cron `auto_switch`）已全部移除，也不再依赖外部 `wireless` 分发仓库。
+旧版 v3 文件覆盖（`files/common/www/wx`、CGI 代理、`/usr/libexec/rpcd/wx-wireless` 大 shell 脚本、`wifi-config.json`、`wx-permissions.sh`、cron `auto_switch`）已全部移除，也不再依赖外部 `wireless` 分发仓库。现在它与 OpenAirLab、wechatpush 等自定义插件一样，统一由 [feeds/custom.conf](feeds/custom.conf) 声明来源、分支和包映射，进入同一个 `custom` feed 管理：
 
-现在通过 [.github/scripts/wx_package.sh](.github/scripts/wx_package.sh) 从公开仓库 `aguowork/VUE-OpenWrt-Wireless` 匿名拉取 [configs/wx-package.env](configs/wx-package.env) 指定的 `WX_REF`（建议锁定完整 commit SHA）：
+```text
+always|https://github.com/aguowork/VUE-OpenWrt-Wireless.git|main|release/wx-wireless:wx-wireless|npm ci --no-audit --no-fund && npm run package:openwrt
+```
 
-1. 在 Node 22 环境执行 `npm ci && npm run build` 构建 Vue 前端。
-2. 调用主仓 `scripts/stage-package.mjs` 把前端 `dist/` 与 ucode rpcd 后端、procd 服务、ACL、UCI 默认配置和 `keep.d` 组装为 `$SOURCE_DIR/package/wx-wireless`（含 Buildroot `Makefile`）。
-3. `configs/common.config` 中 `CONFIG_PACKAGE_wx-wireless=y` 使其经 `make defconfig` 纳入依赖解析并编译为当前上游原生格式（ImmortalWrt `openwrt-25.12` 为 `.apk`）直接装进固件。
-4. 发布整理时，`package.py` 同时把编译产出的独立 `wx-wireless-*.apk` 包文件放入 `dist/` 并计入 `SHA256SUMS`，方便同版本系统不刷机单独安装或升级；实际 `WX_REF` 与解析出的 commit SHA 记录在 `sources.lock`。
+工作流程（全部由现有 `feeds.sh` 统一调度，无额外专用脚本）：
+
+1. 每次构建对 `main` 分支做浅克隆拉取最新代码，并在 `sources.lock` 记录来源 URL、`main` 分支与实际 commit SHA。
+2. 第 5 列可选「构建钩子」在复制进 feed 前于仓库根目录执行（runner 已由 `actions/setup-node` 提供 Node 22）：直接调用主仓公开固定的 `npm run package:openwrt` 入口（内部完成前端构建并输出到主仓约定的 `release/wx-wireless/` 目录，含 Makefile、前端产物、由后端自动派生的 ACL、ucode 后端、procd 服务、默认 UCI 配置与 `keep.d`）。下游无需硬编码主仓的模板路径或组装脚本参数；包修订号默认取主仓提交时间戳，每次新提交严格递增，方便单独装包时 `apk add --upgrade` 升级。
+3. 钩子完成后 `feeds.sh` 走与其他自定义包完全一致的流程：校验 `Makefile` 存在、复制到 `custom/wx-wireless`、建立 `custom` feed 索引并由 `./scripts/feeds install` 安装；`configs/common.config` 中的 `CONFIG_PACKAGE_wx-wireless=y` 经 `make defconfig` 解析依赖，编译为当前上游原生格式（ImmortalWrt `openwrt-25.12` 为 `.apk`）直接内置进固件。
+4. 发布整理时，`package.py` 同时把编译产出的独立 `wx-wireless-*.apk` 包文件放入 `dist/` 并计入 `SHA256SUMS`，方便同版本系统不刷机单独安装或升级。
 
 ## 定制边界
 
 配置以**设备选择 + 公共插件 + 可选功能**合并，其余沿用上游 Kconfig 默认值，再由 `make defconfig` 解析依赖。本仓库维护三类叠加：
 
-- 指定插件及其运行依赖；替换同名包的范围由 [feeds/custom.conf](feeds/custom.conf) 声明。
+- 指定插件及其运行依赖；替换同名包的范围由 [feeds/custom.conf](feeds/custom.conf) 声明。该清单可选第 5 列「构建钩子」（命令内勿含 `|` 分隔符）：带钩子的仓库在复制进 `custom` feed 前使用完整浅克隆并在根目录执行钩子，适合需先编译前端/生成 Makefile 的仓库；不带钩子的原有行保持稀疏克隆与原逻辑不变。
 - `files/` 中的脚本、UCI 配置和网页；现有无线、中继、防火墙及定时任务等行为继续生效。
 - 统一 LAN 地址、root 默认密码、六项通用凭据及当前目标的热点预置 Secret；密码与凭据仅在构建临时树中生成。
 
@@ -156,8 +160,7 @@ Fork 本仓库，并在 **Actions** 页面启用工作流。进入 **Settings �
 | [configs/common.config](configs/common.config) | 公共插件、中文、运行依赖及构建缓存与镜像元数据选项 |
 | [configs/features/](configs/features/) | Passwall、daed 可选配置 |
 | [configs/root-password.txt](configs/root-password.txt) | 固件默认 root 密码 |
-| [configs/wx-package.env](configs/wx-package.env) | 简路由主仓地址与默认锁定版本 `WX_REF` |
-| [feeds/custom.conf](feeds/custom.conf) | 指定插件来源、分支和包替换范围 |
+| [feeds/custom.conf](feeds/custom.conf) | 指定插件来源、分支、包替换范围及可选构建钩子 |
 | OpenAirLab（私有仓库 `aguowork/openairlab`） | 独立维护的无线实验工具：`mtk-zerokey`（命令行/PoC）与 `luci-app-zerokey`（LuCI 页面），由 `feeds/custom.conf` 引用 |
 | [files/common/](files/common/) | 所有目标共用的文件 |
 | [files/ax6immortalwrt_official/](files/ax6immortalwrt_official/) | AX6 文件覆盖 |

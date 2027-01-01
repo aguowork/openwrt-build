@@ -85,10 +85,6 @@ bash .github/scripts/feeds.sh
 )
 echo '::endgroup::'
 
-echo '::group::准备简路由 wx-wireless 本地软件包'
-bash .github/scripts/wx_package.sh
-echo '::endgroup::'
-
 echo '::group::合并显式配置'
 configs=("configs/devices/$DEVICE_CONFIG.config" configs/common.config)
 feature_args=()

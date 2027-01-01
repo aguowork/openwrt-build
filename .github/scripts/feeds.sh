@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 先生成上游 feeds，再将清单中的包集中到一个本地 feed。
+# 先生成上游 feeds，再将清单中的包集中到一个本地 feed（可选第 5 列构建钩子在复制进 feed 前执行）。
 set -Eeuo pipefail
 : "${RECIPE_ROOT:?}" "${SOURCE_DIR:?}" "${INCLUDE_PASSWALL:?}"
 # shellcheck source=.github/scripts/network.sh
@@ -20,7 +20,7 @@ for feed in feeds/*; do
 done
 
 mkdir -p custom
-while IFS='|' read -r condition url branch mappings; do
+while IFS='|' read -r condition url branch mappings hook_cmd; do
     [[ -n $condition && $condition != \#* ]] || continue
     case "$condition" in
         always) ;;
@@ -40,16 +40,24 @@ while IFS='|' read -r condition url branch mappings; do
     ((${#candidates[@]})) || continue
 
     checkout=$(mktemp -d "$RECIPE_ROOT/.work/source.XXXXXX")
-    args=(--depth 1 --filter=blob:none --sparse)
+    # 带构建钩子的包需要完整前端源码树，直接做完整浅克隆；其余沿用稀疏克隆。
+    args=(--depth 1)
+    if [[ -z ${hook_cmd:-} ]]; then args+=(--filter=blob:none --sparse); fi
     [[ $branch == HEAD ]] || args+=(--branch "$branch")
     git_clone "$checkout" "${args[@]}" -- "$url"
     if [[ " ${paths[*]} " == *' . '* ]]; then
         retry_network git -C "$checkout" sparse-checkout disable
-    else
+    elif [[ -z ${hook_cmd:-} ]]; then
         retry_network git -C "$checkout" sparse-checkout set -- "${paths[@]}"
     fi
     printf 'custom\t%s\t%s\t%s\t%s\n' "${candidates[*]}" "$url" "$branch" \
         "$(git -C "$checkout" rev-parse HEAD)" >> "$RECIPE_ROOT/.work/sources.lock"
+
+    # 第 5 列可选构建钩子：组装/编译出最终包目录后再走统一的 Makefile 校验与 custom feed 复制。
+    if [[ -n ${hook_cmd:-} ]]; then
+        echo "执行包源构建钩子（$mappings）：$hook_cmd"
+        (cd "$checkout" && bash -Eeuo pipefail -c "$hook_cmd")
+    fi
 
     for mapping in "${candidates[@]}"; do
         path=${mapping%%:*}
